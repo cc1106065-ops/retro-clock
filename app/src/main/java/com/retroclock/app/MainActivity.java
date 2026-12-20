@@ -532,27 +532,31 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         remoteHub.setMicStreamListener(new PcRemoteHub.MicStreamListener() {
             @Override
             public void onMicStreamState(boolean active, String appName, String statusMsg) {
-                if (active) {
-                    pokeActiveBrightness();
-                    if (activeTab != TAB_TOUCHPAD) {
-                        switchTab(TAB_TOUCHPAD);
+                try {
+                    if (active) {
+                        pokeActiveBrightness();
+                        if (activeTab != TAB_TOUCHPAD) {
+                            switchTab(TAB_TOUCHPAD);
+                        }
+                        if (remoteView != null) remoteView.setLiveMicState(true, appName);
+                        if (voiceMicDot != null) voiceMicDot.setVisibility(View.GONE);
+                    } else {
+                        if (remoteView != null) remoteView.setLiveMicState(false, "");
+                        if (voiceMicDot != null) {
+                            voiceMicDot.setVisibility(View.GONE);
+                        }
+                        if (statusMsg != null && statusMsg.length() > 0) {
+                            Toast.makeText(MainActivity.this, statusMsg, Toast.LENGTH_LONG).show();
+                        }
                     }
-                    if (remoteView != null) remoteView.setLiveMicState(true, appName);
-                    if (voiceMicDot != null) voiceMicDot.setVisibility(View.GONE);
-                } else {
-                    if (remoteView != null) remoteView.setLiveMicState(false, "");
-                    if (voiceMicDot != null) {
-                        voiceMicDot.setVisibility(View.GONE);
-                    }
-                    if (statusMsg != null && statusMsg.length() > 0) {
-                        Toast.makeText(MainActivity.this, statusMsg, Toast.LENGTH_LONG).show();
-                    }
-                }
+                } catch (Throwable ignored) {}
             }
 
             @Override
             public void onMicLevel(int level) {
-                if (remoteView != null) remoteView.setLiveMicLevel(level);
+                try {
+                    if (remoteView != null) remoteView.setLiveMicLevel(level);
+                } catch (Throwable ignored) {}
             }
         });
 

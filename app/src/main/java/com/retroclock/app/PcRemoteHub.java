@@ -805,7 +805,7 @@ public final class PcRemoteHub {
                 out.write(bBuf, 0, read * 2);
 
                 long now = System.currentTimeMillis();
-                if (now - lastLevelPost >= 55L) {
+                if (now - lastLevelPost >= 90L) {
                     lastLevelPost = now;
                     double rms = Math.sqrt((double) sumSq / Math.max(1, read));
                     double norm = Math.min(1.0d, rms / 3600.0d);

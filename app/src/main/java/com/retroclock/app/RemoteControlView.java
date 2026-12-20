@@ -37,7 +37,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.2.2";
+    private static final String APP_VER_NAME = "v3.2.3";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -142,9 +142,9 @@ public final class RemoteControlView extends LinearLayout {
     private Sensor lightSensor;
     private boolean sensorsRegistered = false;
 
-    private String sensorWaveAction = "VOICE_TOGGLE";
-    private String sensorShakeAction = "CLEAR_ALL";
-    private String sensorFaceDownMode = "MUTE_SLEEP";
+    private String sensorWaveAction = "OFF";
+    private String sensorShakeAction = "OFF";
+    private String sensorFaceDownMode = "OFF";
     private boolean sensorNightAuto = false;
 
     private long proxNearStartMs = 0L;
@@ -189,9 +189,9 @@ public final class RemoteControlView extends LinearLayout {
         if (voiceZoneHeight < 64) voiceZoneHeight = 64;
         if (voiceZoneHeight > 280) voiceZoneHeight = 280;
         voiceZoneLocked = prefs.getBoolean("voice_zone_locked", false);
-        sensorWaveAction = prefs.getString("sensor_wave_action", "VOICE_TOGGLE");
-        sensorShakeAction = prefs.getString("sensor_shake_action", "CLEAR_ALL");
-        sensorFaceDownMode = prefs.getString("sensor_facedown_mode", "MUTE_SLEEP");
+        sensorWaveAction = prefs.getString("sensor_wave_action_v3", "OFF");
+        sensorShakeAction = prefs.getString("sensor_shake_action_v3", "OFF");
+        sensorFaceDownMode = prefs.getString("sensor_facedown_mode_v3", "OFF");
         sensorNightAuto = prefs.getBoolean("sensor_night_auto_v2", false);
         micGainLevel = prefs.getInt("mic_gain_level", 2);
         if (micGainLevel < 0 || micGainLevel >= MIC_GAIN_VALS.length) micGainLevel = 2;
@@ -502,15 +502,20 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     public void startSensors() {
-        if (sensorManager == null || sensorsRegistered) return;
+        if (sensorManager == null) return;
+        if (sensorsRegistered) stopSensors();
+        boolean needAccel = !"OFF".equals(sensorShakeAction) || !"OFF".equals(sensorFaceDownMode) || sensorNightAuto;
+        boolean needProx = !"OFF".equals(sensorWaveAction);
+        boolean needLight = sensorNightAuto;
+        if (!needAccel && !needProx && !needLight) return;
         try {
-            if (accelSensor != null) {
-                sensorManager.registerListener(sensorListener, accelSensor, SensorManager.SENSOR_DELAY_UI);
+            if (needAccel && accelSensor != null) {
+                sensorManager.registerListener(sensorListener, accelSensor, SensorManager.SENSOR_DELAY_NORMAL);
             }
-            if (proxSensor != null) {
-                sensorManager.registerListener(sensorListener, proxSensor, SensorManager.SENSOR_DELAY_UI);
+            if (needProx && proxSensor != null) {
+                sensorManager.registerListener(sensorListener, proxSensor, SensorManager.SENSOR_DELAY_NORMAL);
             }
-            if (lightSensor != null) {
+            if (needLight && lightSensor != null) {
                 sensorManager.registerListener(sensorListener, lightSensor, SensorManager.SENSOR_DELAY_NORMAL);
             }
             sensorsRegistered = true;
@@ -547,6 +552,15 @@ public final class RemoteControlView extends LinearLayout {
     private void executeSensorAction(final String tag, final String actionCode) {
         if (actionCode == null || "OFF".equals(actionCode)) return;
         if (faceDownActive) return;
+        post(new Runnable() {
+            @Override
+            public void run() {
+                try { executeSensorActionUi(tag, actionCode); } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private void executeSensorActionUi(final String tag, final String actionCode) {
         if (sensorBrightnessCb != null) sensorBrightnessCb.onSensorWake();
         lastMotionOrWakeMs = System.currentTimeMillis();
 
@@ -599,6 +613,7 @@ public final class RemoteControlView extends LinearLayout {
                     if (isWave) sensorWaveAction = chosen;
                     else sensorShakeAction = chosen;
                     prefs.edit().putString(prefKey, chosen).commit();
+                    startSensors();
                     vibrateAction(false);
                     Toast.makeText(ctx, "已设置: " + SENSOR_ACTION_LABELS[which], Toast.LENGTH_SHORT).show();
                 }
@@ -622,7 +637,8 @@ public final class RemoteControlView extends LinearLayout {
             public void onClick(DialogInterface dialog, int which) {
                 if (which >= 0 && which < FACEDOWN_MODES.length) {
                     sensorFaceDownMode = FACEDOWN_MODES[which];
-                    prefs.edit().putString("sensor_facedown_mode", sensorFaceDownMode).commit();
+                    prefs.edit().putString("sensor_facedown_mode_v3", sensorFaceDownMode).commit();
+                    startSensors();
                     vibrateAction(false);
                     Toast.makeText(ctx, "扣桌面功能: " + FACEDOWN_LABELS[which], Toast.LENGTH_SHORT).show();
                 }
@@ -655,14 +671,15 @@ public final class RemoteControlView extends LinearLayout {
             @Override
             public void onClick(DialogInterface dialog, int which) {
                 if (which == 0) {
-                    showSensorActionPicker("听筒上方隔空挥手一次", "sensor_wave_action", true);
+                    showSensorActionPicker("听筒上方隔空挥手一次", "sensor_wave_action_v3", true);
                 } else if (which == 1) {
-                    showSensorActionPicker("用力摇/甩一下手机", "sensor_shake_action", false);
+                    showSensorActionPicker("用力摇/甩一下手机", "sensor_shake_action_v3", false);
                 } else if (which == 2) {
                     showFaceDownPicker();
                 } else if (which == 3) {
                     sensorNightAuto = !sensorNightAuto;
                     prefs.edit().putBoolean("sensor_night_auto_v2", sensorNightAuto).commit();
+                    startSensors();
                     vibrateAction(false);
                     Toast.makeText(ctx, sensorNightAuto
                             ? "已开启：夜间自动极暗省电，手一动手机秒亮屏"
@@ -686,6 +703,12 @@ public final class RemoteControlView extends LinearLayout {
 
         @Override
         public void onSensorChanged(SensorEvent ev) {
+            try {
+                handleSensorEventSafe(ev);
+            } catch (Throwable ignored) {}
+        }
+
+        private void handleSensorEventSafe(SensorEvent ev) {
             if (ev == null || ev.sensor == null || ev.values == null || ev.values.length == 0) return;
             long now = System.currentTimeMillis();
             int type = ev.sensor.getType();
@@ -1077,6 +1100,12 @@ public final class RemoteControlView extends LinearLayout {
 
         @Override
         protected void onDraw(Canvas canvas) {
+            try {
+                drawMicPanelSafe(canvas);
+            } catch (Throwable ignored) {}
+        }
+
+        private void drawMicPanelSafe(Canvas canvas) {
             int w = getWidth();
             int h = getHeight();
             if (w <= 0 || h <= 0) return;
