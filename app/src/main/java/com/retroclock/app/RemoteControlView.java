@@ -37,7 +37,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.2.1";
+    private static final String APP_VER_NAME = "v3.2.2";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -352,6 +352,10 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private void showCommandPicker(String title, final CommandSelected cb) {
+        showCommandPicker(title, cb, null);
+    }
+
+    private void showCommandPicker(String title, final CommandSelected cb, final Runnable onReturn) {
         AlertDialog.Builder builder = new AlertDialog.Builder(ctx);
         builder.setTitle(title);
         builder.setItems(CMD_LABELS, new DialogInterface.OnClickListener() {
@@ -360,9 +364,21 @@ public final class RemoteControlView extends LinearLayout {
                 if (which >= 0 && which < CMD_CODES.length) {
                     cb.onSelected(CMD_CODES[which]);
                 }
+                if (onReturn != null) onReturn.run();
             }
         });
-        builder.setNegativeButton("取消", null);
+        builder.setNegativeButton(onReturn != null ? "返回设置" : "取消", new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (onReturn != null) onReturn.run();
+            }
+        });
+        builder.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override
+            public void onCancel(DialogInterface dialog) {
+                if (onReturn != null) onReturn.run();
+            }
+        });
         builder.show();
     }
 
@@ -378,9 +394,15 @@ public final class RemoteControlView extends LinearLayout {
                     vibrateAction(false);
                     Toast.makeText(ctx, "确认震感已设为: " + VIBE_NAMES[vibeLevel], Toast.LENGTH_SHORT).show();
                 }
+                showGestureConfigMenu();
             }
         });
-        builder.setNegativeButton("关闭", null);
+        builder.setNegativeButton("返回设置", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) { showGestureConfigMenu(); }
+        });
+        builder.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override public void onCancel(DialogInterface d) { showGestureConfigMenu(); }
+        });
         builder.show();
     }
 
@@ -396,9 +418,15 @@ public final class RemoteControlView extends LinearLayout {
                     vibrateSlideTick();
                     Toast.makeText(ctx, "滑动震感已设为: " + SLIDE_VIBE_NAMES[slideVibeLevel], Toast.LENGTH_SHORT).show();
                 }
+                showGestureConfigMenu();
             }
         });
-        builder.setNegativeButton("关闭", null);
+        builder.setNegativeButton("返回设置", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) { showGestureConfigMenu(); }
+        });
+        builder.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override public void onCancel(DialogInterface d) { showGestureConfigMenu(); }
+        });
         builder.show();
     }
 
@@ -415,9 +443,15 @@ public final class RemoteControlView extends LinearLayout {
                     vibrateAction(false);
                     Toast.makeText(ctx, "续航字体已设为: " + BAT_FONT_NAMES[batFontLevel], Toast.LENGTH_SHORT).show();
                 }
+                showGestureConfigMenu();
             }
         });
-        builder.setNegativeButton("关闭", null);
+        builder.setNegativeButton("返回设置", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) { showGestureConfigMenu(); }
+        });
+        builder.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override public void onCancel(DialogInterface d) { showGestureConfigMenu(); }
+        });
         builder.show();
     }
 
@@ -451,7 +485,14 @@ public final class RemoteControlView extends LinearLayout {
                     applyVoiceZoneHeight(vals[which]);
                     vibrateAction(false);
                 }
+                showGestureConfigMenu();
             }
+        });
+        b.setNegativeButton("返回设置", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) { showGestureConfigMenu(); }
+        });
+        b.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override public void onCancel(DialogInterface d) { showGestureConfigMenu(); }
         });
         b.show();
     }
@@ -561,7 +602,14 @@ public final class RemoteControlView extends LinearLayout {
                     vibrateAction(false);
                     Toast.makeText(ctx, "已设置: " + SENSOR_ACTION_LABELS[which], Toast.LENGTH_SHORT).show();
                 }
+                showSensorConfigMenu();
             }
+        });
+        b.setNegativeButton("返回上级", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) { showSensorConfigMenu(); }
+        });
+        b.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override public void onCancel(DialogInterface d) { showSensorConfigMenu(); }
         });
         b.show();
     }
@@ -578,7 +626,14 @@ public final class RemoteControlView extends LinearLayout {
                     vibrateAction(false);
                     Toast.makeText(ctx, "扣桌面功能: " + FACEDOWN_LABELS[which], Toast.LENGTH_SHORT).show();
                 }
+                showSensorConfigMenu();
             }
+        });
+        b.setNegativeButton("返回上级", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) { showSensorConfigMenu(); }
+        });
+        b.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override public void onCancel(DialogInterface d) { showSensorConfigMenu(); }
         });
         b.show();
     }
@@ -612,10 +667,16 @@ public final class RemoteControlView extends LinearLayout {
                     Toast.makeText(ctx, sensorNightAuto
                             ? "已开启：夜间自动极暗省电，手一动手机秒亮屏"
                             : "已关闭夜间自动调暗", Toast.LENGTH_SHORT).show();
+                    showSensorConfigMenu();
                 }
             }
         });
-        b.setNegativeButton("关闭", null);
+        b.setNegativeButton("返回设置", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) { showGestureConfigMenu(); }
+        });
+        b.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override public void onCancel(DialogInterface d) { showGestureConfigMenu(); }
+        });
         b.show();
     }
 
@@ -731,7 +792,7 @@ public final class RemoteControlView extends LinearLayout {
         return BRIGHT_VALS[manualBrightLevel];
     }
 
-    private void showMicGainPicker() {
+    private void showMicGainPicker(final boolean returnToSettings) {
         AlertDialog.Builder b = new AlertDialog.Builder(ctx);
         b.setTitle("麦克风收音灵敏度 (1~5档)");
         b.setItems(MIC_GAIN_NAMES, new DialogInterface.OnClickListener() {
@@ -745,7 +806,14 @@ public final class RemoteControlView extends LinearLayout {
                     vibrateAction(false);
                     Toast.makeText(ctx, "麦克风灵敏度: " + MIC_GAIN_NAMES[which], Toast.LENGTH_SHORT).show();
                 }
+                if (returnToSettings) showGestureConfigMenu();
             }
+        });
+        b.setNegativeButton(returnToSettings ? "返回设置" : "关闭", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) { if (returnToSettings) showGestureConfigMenu(); }
+        });
+        b.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override public void onCancel(DialogInterface d) { if (returnToSettings) showGestureConfigMenu(); }
         });
         b.show();
     }
@@ -763,7 +831,14 @@ public final class RemoteControlView extends LinearLayout {
                     vibrateAction(false);
                     Toast.makeText(ctx, "屏幕亮度: " + BRIGHT_NAMES[which], Toast.LENGTH_SHORT).show();
                 }
+                showGestureConfigMenu();
             }
+        });
+        b.setNegativeButton("返回设置", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) { showGestureConfigMenu(); }
+        });
+        b.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override public void onCancel(DialogInterface d) { showGestureConfigMenu(); }
         });
         b.show();
     }
@@ -792,7 +867,7 @@ public final class RemoteControlView extends LinearLayout {
                 if (which == 0) {
                     showManualBrightnessPicker();
                 } else if (which == 1) {
-                    showMicGainPicker();
+                    showMicGainPicker(true);
                 } else if (which == 2) {
                     voiceZoneLocked = !voiceZoneLocked;
                     prefs.edit().putBoolean("voice_zone_locked", voiceZoneLocked).commit();
@@ -801,6 +876,7 @@ public final class RemoteControlView extends LinearLayout {
                     Toast.makeText(ctx, voiceZoneLocked
                             ? ("已固定语音区高度 (" + voiceZoneHeight + "px)，点击说话不会再误拖")
                             : "已解锁语音区高度，可拖动顶边横条自由调节", Toast.LENGTH_SHORT).show();
+                    showGestureConfigMenu();
                 } else if (which == 3) {
                     showVoiceHeightPicker();
                 } else if (which == 4) {
@@ -811,6 +887,7 @@ public final class RemoteControlView extends LinearLayout {
                     vibrateAction(false);
                     if (!powerSaveEnabled && sensorBrightnessCb != null) sensorBrightnessCb.onSensorWake();
                     Toast.makeText(ctx, powerSaveEnabled ? "已开启：15秒无操作自动降亮度省电" : "已关闭省电降亮度：保持常亮", Toast.LENGTH_SHORT).show();
+                    showGestureConfigMenu();
                 } else if (which == 6) {
                     showBatteryFontPicker();
                 } else if (which == 7) {
@@ -825,7 +902,7 @@ public final class RemoteControlView extends LinearLayout {
                             prefs.edit().putString("gesture_single", code).putBoolean("user_customized", true).commit();
                             controlPad.invalidate();
                         }
-                    });
+                    }, new Runnable() { @Override public void run() { showGestureConfigMenu(); } });
                 } else if (which == 10) {
                     showCommandPicker("设置【双击】功能", new CommandSelected() {
                         @Override
@@ -834,7 +911,7 @@ public final class RemoteControlView extends LinearLayout {
                             prefs.edit().putString("gesture_double", code).putBoolean("user_customized", true).commit();
                             controlPad.invalidate();
                         }
-                    });
+                    }, new Runnable() { @Override public void run() { showGestureConfigMenu(); } });
                 } else if (which == 11) {
                     showCommandPicker("设置【长按】功能", new CommandSelected() {
                         @Override
@@ -843,7 +920,7 @@ public final class RemoteControlView extends LinearLayout {
                             prefs.edit().putString("gesture_long", code).putBoolean("user_customized", true).commit();
                             controlPad.invalidate();
                         }
-                    });
+                    }, new Runnable() { @Override public void run() { showGestureConfigMenu(); } });
                 } else if (which == 12) {
                     triggerOtaCheck();
                 }
@@ -1607,7 +1684,7 @@ public final class RemoteControlView extends LinearLayout {
                     // Tap on top-right sensitivity badge directly opens 1~5档 picker!
                     if (gainBadgeRect.contains(ev.getX(), ev.getY())) {
                         vibrateAction(false);
-                        showMicGainPicker();
+                        showMicGainPicker(false);
                         return true;
                     }
                     if (!hub.isConnected()) {
