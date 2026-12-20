@@ -34,7 +34,7 @@ import android.widget.Toast;
 import java.io.File;
 
 /**
- * RetroClock + PC Remote Control v2.9.0 for Android 2.3.5 (API 10 / Lenovo A278t)
+ * RetroClock + PC Remote Control v2.9.1 for Android 2.3.5 (API 10 / Lenovo A278t)
  * - Ultra-clean full-screen UI:
  *   * Top-left big Traffic-Light Status LED (Bright Green = PC Connected, Bright Red = Disconnected)
  *   * Right-edge draggable round menu dot ("≡") opens 2-row floating menu (Tabs + 滚轮/光标 + 设置 + 查更新), auto-collapses in 10s
@@ -881,11 +881,8 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
                             int n = ar.read(sbuf, 0, sbuf.length);
                             if (n > 0) {
                                 for (int i = 0; i < n; i++) {
-                                    int boosted = (int) (sbuf[i] * 3.5f);
-                                    if (boosted > 32767) boosted = 32767;
-                                    if (boosted < -32768) boosted = -32768;
-                                    bbuf[i * 2] = (byte) (boosted & 0xFF);
-                                    bbuf[i * 2 + 1] = (byte) ((boosted >> 8) & 0xFF);
+                                    bbuf[i * 2] = (byte) (sbuf[i] & 0xFF);
+                                    bbuf[i * 2 + 1] = (byte) ((sbuf[i] >> 8) & 0xFF);
                                 }
                                 pcmOut.write(bbuf, 0, n * 2);
                             }
@@ -903,6 +900,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
                     final int sr = sampleRate;
                     recording = false;
                     if (!canceled && pcm.length > sr / 2) {
+                        normalizePcmInPlace(pcm);
                         byte[] wav = buildWav(pcm, sr);
                         recognizing = true;
                         uiHandler.post(new Runnable() {
@@ -926,6 +924,27 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
                 }
             }, "RetroVoiceRec");
             recThread.start();
+        }
+
+        // Smart Peak Auto-Gain Normalization (zero clipping distortion!)
+        private void normalizePcmInPlace(byte[] pcm) {
+            int peak = 0;
+            for (int i = 0; i + 1 < pcm.length; i += 2) {
+                int s = (pcm[i] & 0xFF) | (pcm[i + 1] << 8);
+                int a = s < 0 ? -s : s;
+                if (a > peak) peak = a;
+            }
+            if (peak < 200 || peak > 24000) return;
+            float gain = 24000f / (float) peak;
+            if (gain > 2.2f) gain = 2.2f;
+            for (int i = 0; i + 1 < pcm.length; i += 2) {
+                int s = (pcm[i] & 0xFF) | (pcm[i + 1] << 8);
+                int v = Math.round(s * gain);
+                if (v > 32767) v = 32767;
+                if (v < -32768) v = -32768;
+                pcm[i] = (byte) (v & 0xFF);
+                pcm[i + 1] = (byte) ((v >> 8) & 0xFF);
+            }
         }
 
         private byte[] buildWav(byte[] pcm, int sampleRate) {
