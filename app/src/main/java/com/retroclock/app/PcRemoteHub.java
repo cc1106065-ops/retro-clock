@@ -241,6 +241,7 @@ public final class PcRemoteHub {
 
     public void stop() {
         if (!running.compareAndSet(true, false)) return;
+        synchronized (moveLock) { moveLock.notifyAll(); }
         streamActive = false;
         try { if (multicastLock != null && multicastLock.isHeld()) multicastLock.release(); } catch (Throwable ignored) {}
         try { if (ctrlServer != null) ctrlServer.close(); } catch (Throwable ignored) {}
@@ -324,7 +325,7 @@ public final class PcRemoteHub {
             hello.put("device", Build.MODEL != null ? Build.MODEL : "Android2.3");
             hello.put("port", TCP_PORT);
             hello.put("legacy_ota", true);
-            hello.put("verCode", 9);
+            hello.put("verCode", 12);
             hello.put("httpPort", LanStatusServer.HTTP_PORT);
             sendLineToSession(session, hello.toString());
 
@@ -465,7 +466,7 @@ public final class PcRemoteHub {
 
     private void runHeartbeatLoop() {
         while (running.get()) {
-            try { Thread.sleep(3000L); } catch (Throwable ignored) {}
+            try { Thread.sleep(6000L); } catch (Throwable ignored) {}
             if (!running.get()) break;
             if (!clients.isEmpty()) {
                 broadcastLine("{\"type\":\"ping\"}");
@@ -475,8 +476,13 @@ public final class PcRemoteHub {
 
     private void runMouseFlushLoop() {
         while (running.get()) {
-            try { Thread.sleep(20L); } catch (Throwable ignored) {}
+            synchronized (moveLock) {
+                while (running.get() && !hasPendingAbs && pendingRelDx == 0 && pendingRelDy == 0) {
+                    try { moveLock.wait(2000L); } catch (Throwable ignored) {}
+                }
+            }
             if (!running.get()) break;
+            try { Thread.sleep(16L); } catch (Throwable ignored) {}
             flushPendingMouseMove();
         }
     }
@@ -554,6 +560,7 @@ public final class PcRemoteHub {
         synchronized (moveLock) {
             pendingRelDx += dx;
             pendingRelDy += dy;
+            moveLock.notifyAll();
         }
     }
 
@@ -566,6 +573,7 @@ public final class PcRemoteHub {
             hasPendingAbs = true;
             pendingAbsNx = nx;
             pendingAbsNy = ny;
+            moveLock.notifyAll();
         }
     }
 
@@ -595,7 +603,7 @@ public final class PcRemoteHub {
     }
 
     public void requestOtaCheck(boolean autoPush) {
-        broadcastLine("{\"type\":\"legacy_ota_check\",\"verCode\":9,\"httpPort\":" + LanStatusServer.HTTP_PORT + ",\"push\":" + autoPush + "}");
+        broadcastLine("{\"type\":\"legacy_ota_check\",\"verCode\":12,\"httpPort\":" + LanStatusServer.HTTP_PORT + ",\"push\":" + autoPush + "}");
     }
 
     public void requestProfileSync() {
