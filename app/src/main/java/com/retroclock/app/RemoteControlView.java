@@ -33,7 +33,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.1.0";
+    private static final String APP_VER_NAME = "v3.1.1";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -88,6 +88,7 @@ public final class RemoteControlView extends LinearLayout {
     private int batFontLevel;   // default 2 = 大 (16f)
     private boolean powerSaveEnabled = true;
     private int voiceZoneHeight = 96;
+    private boolean voiceZoneLocked = false;
 
     // Battery runtime estimation state
     private int batStartPct = -1;
@@ -114,7 +115,8 @@ public final class RemoteControlView extends LinearLayout {
         powerSaveEnabled = prefs.getBoolean("power_save_dim", true);
         voiceZoneHeight = prefs.getInt("voice_zone_height", 96);
         if (voiceZoneHeight < 64) voiceZoneHeight = 64;
-        if (voiceZoneHeight > 240) voiceZoneHeight = 240;
+        if (voiceZoneHeight > 280) voiceZoneHeight = 280;
+        voiceZoneLocked = prefs.getBoolean("voice_zone_locked", false);
 
         setOrientation(HORIZONTAL);
         setBackgroundColor(0xFF090E1A);
@@ -131,7 +133,7 @@ public final class RemoteControlView extends LinearLayout {
             protected void onSizeChanged(int w, int h, int oldw, int oldh) {
                 super.onSizeChanged(w, h, oldw, oldh);
                 if (h > 0 && liveMicOverlay != null) {
-                    int maxH = Math.max(88, (int) (h * 0.55f));
+                    int maxH = Math.max(88, (int) (h * 0.65f));
                     int clamped = Math.max(64, Math.min(voiceZoneHeight, maxH));
                     FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) liveMicOverlay.getLayoutParams();
                     if (lp != null && lp.height != clamped) {
@@ -332,12 +334,18 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private void applyVoiceZoneHeight(int px) {
-        int maxH = rightContainer.getHeight() > 0 ? Math.max(88, (int) (rightContainer.getHeight() * 0.55f)) : 240;
+        applyVoiceZoneHeight(px, true);
+    }
+
+    private void applyVoiceZoneHeight(int px, boolean persist) {
+        int maxH = rightContainer.getHeight() > 0 ? Math.max(88, (int) (rightContainer.getHeight() * 0.65f)) : 280;
         int clamped = Math.max(64, Math.min(px, maxH));
         voiceZoneHeight = clamped;
-        prefs.edit().putInt("voice_zone_height", clamped).commit();
+        if (persist) {
+            prefs.edit().putInt("voice_zone_height", clamped).commit();
+        }
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) liveMicOverlay.getLayoutParams();
-        if (lp != null) {
+        if (lp != null && lp.height != clamped) {
             lp.height = clamped;
             liveMicOverlay.setLayoutParams(lp);
         }
@@ -364,7 +372,8 @@ public final class RemoteControlView extends LinearLayout {
         String[] items = new String[] {
                 "省电无操作降亮度 (当前: " + (powerSaveEnabled ? "已开启" : "已关闭") + ")",
                 "电量文字大小 (当前: " + BAT_FONT_NAMES[batFontLevel] + ")",
-                "底部语音区高度 (当前: " + voiceZoneHeight + "px，也可直接拖顶边)",
+                "固定语音区高度 (当前: " + (voiceZoneLocked ? "已固定·防误拖" : "可拖动调节") + ")",
+                "底部语音区高度 (当前: " + voiceZoneHeight + "px)",
                 "确认/按键震感 (当前: " + VIBE_NAMES[vibeLevel] + ")",
                 "左侧滑动切换震感 (当前: " + SLIDE_VIBE_NAMES[slideVibeLevel] + ")",
                 "修改【单击】 (当前: " + shortForCode(singleTapCode) + ")",
@@ -385,12 +394,20 @@ public final class RemoteControlView extends LinearLayout {
                 } else if (which == 1) {
                     showBatteryFontPicker();
                 } else if (which == 2) {
-                    showVoiceHeightPicker();
+                    voiceZoneLocked = !voiceZoneLocked;
+                    prefs.edit().putBoolean("voice_zone_locked", voiceZoneLocked).commit();
+                    if (liveMicOverlay != null) liveMicOverlay.invalidate();
+                    vibrateAction(false);
+                    Toast.makeText(ctx, voiceZoneLocked
+                            ? ("已固定语音区高度 (" + voiceZoneHeight + "px)，点击说话不会再误拖")
+                            : "已解锁语音区高度，可拖动顶边横条自由调节", Toast.LENGTH_SHORT).show();
                 } else if (which == 3) {
-                    showVibrationPicker();
+                    showVoiceHeightPicker();
                 } else if (which == 4) {
-                    showSlideVibrationPicker();
+                    showVibrationPicker();
                 } else if (which == 5) {
+                    showSlideVibrationPicker();
+                } else if (which == 6) {
                     showCommandPicker("设置【单击】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
@@ -399,7 +416,7 @@ public final class RemoteControlView extends LinearLayout {
                             controlPad.invalidate();
                         }
                     });
-                } else if (which == 6) {
+                } else if (which == 7) {
                     showCommandPicker("设置【双击】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
@@ -408,7 +425,7 @@ public final class RemoteControlView extends LinearLayout {
                             controlPad.invalidate();
                         }
                     });
-                } else if (which == 7) {
+                } else if (which == 8) {
                     showCommandPicker("设置【长按】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
@@ -417,7 +434,7 @@ public final class RemoteControlView extends LinearLayout {
                             controlPad.invalidate();
                         }
                     });
-                } else if (which == 8) {
+                } else if (which == 9) {
                     triggerOtaCheck();
                 }
             }
@@ -997,19 +1014,26 @@ public final class RemoteControlView extends LinearLayout {
             canvas.drawRoundRect(panelRect, 12f, 12f, bgPaint);
             canvas.drawRoundRect(panelRect, 12f, 12f, borderPaint);
 
-            // Top drag handle bar for height resizing
-            float hw = 38f;
-            handleRect.set((w - hw) * 0.5f, 7f, (w + hw) * 0.5f, 11f);
-            handlePaint.setColor(draggingResize ? 0xFF38BDF8 : 0xFF64748B);
-            canvas.drawRoundRect(handleRect, 2f, 2f, handlePaint);
+            // Top drag handle bar for height resizing (hidden when locked)
+            if (!voiceZoneLocked) {
+                float hw = 38f;
+                handleRect.set((w - hw) * 0.5f, 7f, (w + hw) * 0.5f, 11f);
+                handlePaint.setColor(draggingResize ? 0xFF38BDF8 : 0xFF64748B);
+                canvas.drawRoundRect(handleRect, 2f, 2f, handlePaint);
+            }
 
             if (!micActive) {
                 titlePaint.setTextAlign(Paint.Align.CENTER);
                 titlePaint.setColor(0xFF34D399);
-                subPaint.setTextAlign(Paint.Align.CENTER);
-                float cy = (h + 10f) * 0.5f;
-                canvas.drawText("语音控制 · 点击说话", w * 0.5f, cy - 2f, titlePaint);
-                canvas.drawText("拖动顶边可调高度", w * 0.5f, cy + 16f, subPaint);
+                if (voiceZoneLocked) {
+                    float cy = h * 0.5f + 5f;
+                    canvas.drawText("语音控制 · 点击说话", w * 0.5f, cy, titlePaint);
+                } else {
+                    subPaint.setTextAlign(Paint.Align.CENTER);
+                    float cy = (h + 10f) * 0.5f;
+                    canvas.drawText("语音控制 · 点击说话", w * 0.5f, cy - 2f, titlePaint);
+                    canvas.drawText("拖动顶边可调高度", w * 0.5f, cy + 16f, subPaint);
+                }
                 return;
             }
 
@@ -1056,7 +1080,7 @@ public final class RemoteControlView extends LinearLayout {
         public boolean onTouchEvent(MotionEvent ev) {
             int act = ev.getAction() & MotionEvent.ACTION_MASK;
             if (act == MotionEvent.ACTION_DOWN) {
-                if (ev.getY() <= 22f) {
+                if (!voiceZoneLocked && ev.getY() <= 28f) {
                     draggingResize = true;
                     dragStartRawY = ev.getRawY();
                     dragStartHeight = getHeight();
@@ -1066,14 +1090,16 @@ public final class RemoteControlView extends LinearLayout {
                 }
                 return true;
             } else if (act == MotionEvent.ACTION_MOVE) {
-                if (draggingResize) {
+                if (draggingResize && !voiceZoneLocked) {
                     int delta = Math.round(dragStartRawY - ev.getRawY());
-                    applyVoiceZoneHeight(dragStartHeight + delta);
+                    applyVoiceZoneHeight(dragStartHeight + delta, false);
                 }
                 return true;
             } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
                 if (draggingResize) {
                     draggingResize = false;
+                    prefs.edit().putInt("voice_zone_height", voiceZoneHeight).commit();
+                    controlPad.showActionPopup("语音区 " + voiceZoneHeight + "px");
                     invalidate();
                     return true;
                 }
