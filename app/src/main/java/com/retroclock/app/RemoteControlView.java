@@ -4,6 +4,10 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.SharedPreferences;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
@@ -33,7 +37,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.1.1";
+    private static final String APP_VER_NAME = "v3.2.1";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -86,9 +90,77 @@ public final class RemoteControlView extends LinearLayout {
     private int vibeLevel;      // default 2 = 中等 (36ms)
     private int slideVibeLevel; // default 2 = 轻柔 (18ms)
     private int batFontLevel;   // default 2 = 大 (16f)
-    private boolean powerSaveEnabled = true;
+    private boolean powerSaveEnabled = false;
     private int voiceZoneHeight = 96;
     private boolean voiceZoneLocked = false;
+
+    // Sensor shortcut & night auto-dim/motion-wake state
+    public interface SensorBrightnessCallback {
+        void onSensorDim(boolean ultraDark);
+        void onSensorWake();
+        boolean isScreenDimmed();
+        void onManualBrightness(float brightness);
+    }
+
+    private static final String[] MIC_GAIN_NAMES = {
+            "1档 · 轻柔 (1.2x)", "2档 · 标准 (1.8x)", "3档 · 灵敏 (2.4x·默认)",
+            "4档 · 高敏 (3.2x)", "5档 · 超敏 (4.2x·远距/轻声)"
+    };
+    private static final float[] MIC_GAIN_VALS = { 1.2f, 1.8f, 2.4f, 3.2f, 4.2f };
+
+    private static final String[] BRIGHT_NAMES = {
+            "25% 暗光", "45% 柔和", "65% 适中", "85% 明亮", "100% 全天最高亮 (默认)"
+    };
+    private static final float[] BRIGHT_VALS = { 0.25f, 0.45f, 0.65f, 0.85f, 1.0f };
+
+    private int micGainLevel = 2; // default 3档 (2.4x)
+    private int manualBrightLevel = 4; // default 100% max brightness
+
+    private static final String[] SENSOR_ACTION_CODES = {
+            "OFF", "VOICE_TOGGLE", "ENTER", "CLEAR_ALL", "SMART_COPY_ENTER",
+            "PASTE", "UNDO", "SCREENSHOT_WINDOW", "ALT_TAB", "REFRESH",
+            "VOL_MUTE", "MEDIA_PLAY_PAUSE", "BOSS_KEY", "LOCK_PC"
+    };
+    private static final String[] SENSOR_ACTION_LABELS = {
+            "关闭", "开关语音输入", "回车发送 (Enter)", "全选清空重说 (Ctrl+A+删)",
+            "智能复制/回车", "粘贴 (Ctrl+V)", "撤销 (Ctrl+Z)", "截取当前窗口",
+            "切换窗口 (Alt+Tab)", "刷新网页 (F5)", "电脑一键静音",
+            "播放/暂停", "老板键 (静音+桌面)", "电脑锁屏 (Win+L)"
+    };
+    private static final String[] FACEDOWN_MODES = { "MUTE_SLEEP", "MIC_SLEEP", "SLEEP_ONLY", "OFF" };
+    private static final String[] FACEDOWN_LABELS = {
+            "停麦 + 电脑静音 + 极暗休眠 (推荐)",
+            "仅停麦 + 极暗休眠",
+            "仅极暗休眠防误触",
+            "关闭"
+    };
+
+    private SensorBrightnessCallback sensorBrightnessCb;
+    private SensorManager sensorManager;
+    private Sensor accelSensor;
+    private Sensor proxSensor;
+    private Sensor lightSensor;
+    private boolean sensorsRegistered = false;
+
+    private String sensorWaveAction = "VOICE_TOGGLE";
+    private String sensorShakeAction = "CLEAR_ALL";
+    private String sensorFaceDownMode = "MUTE_SLEEP";
+    private boolean sensorNightAuto = false;
+
+    private long proxNearStartMs = 0L;
+    private boolean proxIsNear = false;
+    private long lastWaveTriggerMs = 0L;
+
+    private long lastShakeTriggerMs = 0L;
+    private float lastAx = 0f, lastAy = 0f, lastAz = 0f;
+    private boolean hasLastAccel = false;
+
+    private long faceDownStartMs = 0L;
+    private long faceUpStartMs = 0L;
+    private boolean faceDownActive = false;
+
+    private boolean isDarkAmbient = false;
+    private long lastMotionOrWakeMs = 0L;
 
     // Battery runtime estimation state
     private int batStartPct = -1;
@@ -112,11 +184,27 @@ public final class RemoteControlView extends LinearLayout {
         if (slideVibeLevel < 0 || slideVibeLevel >= SLIDE_VIBE_MS.length) slideVibeLevel = 2;
         batFontLevel = prefs.getInt("bat_font_level", 2);
         if (batFontLevel < 0 || batFontLevel >= BAT_FONT_SIZES.length) batFontLevel = 2;
-        powerSaveEnabled = prefs.getBoolean("power_save_dim", true);
+        powerSaveEnabled = prefs.getBoolean("power_save_dim_v2", false);
         voiceZoneHeight = prefs.getInt("voice_zone_height", 96);
         if (voiceZoneHeight < 64) voiceZoneHeight = 64;
         if (voiceZoneHeight > 280) voiceZoneHeight = 280;
         voiceZoneLocked = prefs.getBoolean("voice_zone_locked", false);
+        sensorWaveAction = prefs.getString("sensor_wave_action", "VOICE_TOGGLE");
+        sensorShakeAction = prefs.getString("sensor_shake_action", "CLEAR_ALL");
+        sensorFaceDownMode = prefs.getString("sensor_facedown_mode", "MUTE_SLEEP");
+        sensorNightAuto = prefs.getBoolean("sensor_night_auto_v2", false);
+        micGainLevel = prefs.getInt("mic_gain_level", 2);
+        if (micGainLevel < 0 || micGainLevel >= MIC_GAIN_VALS.length) micGainLevel = 2;
+        hub.setMicGain(MIC_GAIN_VALS[micGainLevel]);
+        manualBrightLevel = prefs.getInt("manual_bright_level", 4);
+        if (manualBrightLevel < 0 || manualBrightLevel >= BRIGHT_VALS.length) manualBrightLevel = 4;
+        sensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+        if (sensorManager != null) {
+            accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            proxSensor = sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY);
+            lightSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT);
+        }
+        lastMotionOrWakeMs = System.currentTimeMillis();
 
         setOrientation(HORIZONTAL);
         setBackgroundColor(0xFF090E1A);
@@ -368,12 +456,327 @@ public final class RemoteControlView extends LinearLayout {
         b.show();
     }
 
+    public void setSensorBrightnessCallback(SensorBrightnessCallback cb) {
+        this.sensorBrightnessCb = cb;
+    }
+
+    public void startSensors() {
+        if (sensorManager == null || sensorsRegistered) return;
+        try {
+            if (accelSensor != null) {
+                sensorManager.registerListener(sensorListener, accelSensor, SensorManager.SENSOR_DELAY_UI);
+            }
+            if (proxSensor != null) {
+                sensorManager.registerListener(sensorListener, proxSensor, SensorManager.SENSOR_DELAY_UI);
+            }
+            if (lightSensor != null) {
+                sensorManager.registerListener(sensorListener, lightSensor, SensorManager.SENSOR_DELAY_NORMAL);
+            }
+            sensorsRegistered = true;
+            lastMotionOrWakeMs = System.currentTimeMillis();
+        } catch (Throwable ignored) {}
+    }
+
+    public void stopSensors() {
+        if (sensorManager == null || !sensorsRegistered) return;
+        try {
+            sensorManager.unregisterListener(sensorListener);
+        } catch (Throwable ignored) {}
+        sensorsRegistered = false;
+        proxIsNear = false;
+        faceDownActive = false;
+        faceDownStartMs = 0L;
+        faceUpStartMs = 0L;
+    }
+
+    private String labelForSensorAction(String code) {
+        for (int i = 0; i < SENSOR_ACTION_CODES.length; i++) {
+            if (SENSOR_ACTION_CODES[i].equals(code)) return SENSOR_ACTION_LABELS[i];
+        }
+        return "关闭";
+    }
+
+    private String labelForFaceDownMode(String mode) {
+        for (int i = 0; i < FACEDOWN_MODES.length; i++) {
+            if (FACEDOWN_MODES[i].equals(mode)) return FACEDOWN_LABELS[i];
+        }
+        return "关闭";
+    }
+
+    private void executeSensorAction(final String tag, final String actionCode) {
+        if (actionCode == null || "OFF".equals(actionCode)) return;
+        if (faceDownActive) return;
+        if (sensorBrightnessCb != null) sensorBrightnessCb.onSensorWake();
+        lastMotionOrWakeMs = System.currentTimeMillis();
+
+        if ("VOICE_TOGGLE".equals(actionCode)) {
+            if (!hub.isConnected()) {
+                Toast.makeText(ctx, "请先连上电脑端 PocketHubInput", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            vibrateAction(false);
+            boolean currentlyActive = liveMicOverlay != null && liveMicOverlay.isMicActive();
+            hub.sendMicStreamReq(!currentlyActive);
+            controlPad.showActionPopup(tag + ": " + (currentlyActive ? "停止语音" : "开启语音"));
+            return;
+        }
+        if ("CLEAR_ALL".equals(actionCode)) {
+            if (!hub.isConnected()) return;
+            vibrateAction(false);
+            hub.sendSpecialKey("SELECT_ALL");
+            postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    hub.sendSpecialKey("BACKSPACE");
+                }
+            }, 65);
+            controlPad.showActionPopup(tag + ": 全选清空");
+            return;
+        }
+        if (!hub.isConnected()) return;
+        vibrateAction(false);
+        if ("LOCK_PC".equals(actionCode) || "SHOW_DESKTOP".equals(actionCode)) {
+            hub.sendSysCmd(actionCode);
+        } else {
+            hub.sendSpecialKey(actionCode);
+        }
+        String disp = shortForCode(actionCode);
+        if ("SMART_COPY_ENTER".equals(actionCode)) {
+            disp = hub.pcHasSelection ? "复制" : "回车";
+        }
+        controlPad.showActionPopup(tag + ": " + disp);
+    }
+
+    private void showSensorActionPicker(String title, final String prefKey, final boolean isWave) {
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle(title);
+        b.setItems(SENSOR_ACTION_LABELS, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (which >= 0 && which < SENSOR_ACTION_CODES.length) {
+                    String chosen = SENSOR_ACTION_CODES[which];
+                    if (isWave) sensorWaveAction = chosen;
+                    else sensorShakeAction = chosen;
+                    prefs.edit().putString(prefKey, chosen).commit();
+                    vibrateAction(false);
+                    Toast.makeText(ctx, "已设置: " + SENSOR_ACTION_LABELS[which], Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        b.show();
+    }
+
+    private void showFaceDownPicker() {
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle("翻面扣在桌面上触发功能");
+        b.setItems(FACEDOWN_LABELS, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (which >= 0 && which < FACEDOWN_MODES.length) {
+                    sensorFaceDownMode = FACEDOWN_MODES[which];
+                    prefs.edit().putString("sensor_facedown_mode", sensorFaceDownMode).commit();
+                    vibrateAction(false);
+                    Toast.makeText(ctx, "扣桌面功能: " + FACEDOWN_LABELS[which], Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        b.show();
+    }
+
+    private void showSensorConfigMenu() {
+        String hwStatus = "硬件: "
+                + (proxSensor != null ? "距✓ " : "距× ")
+                + (accelSensor != null ? "重✓ " : "重× ")
+                + (lightSensor != null ? "光✓" : "光×");
+        String[] items = new String[] {
+                "听筒隔空挥手一次 (当前: " + labelForSensorAction(sensorWaveAction) + ")",
+                "用力摇/甩一下 (当前: " + labelForSensorAction(sensorShakeAction) + ")",
+                "翻面扣在桌面上 (当前: " + labelForFaceDownMode(sensorFaceDownMode) + ")",
+                "夜间低光极暗 + 一动即亮 (当前: " + (sensorNightAuto ? "已开启" : "已关闭") + ")"
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle("传感器快捷 (" + hwStatus + ")");
+        b.setItems(items, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (which == 0) {
+                    showSensorActionPicker("听筒上方隔空挥手一次", "sensor_wave_action", true);
+                } else if (which == 1) {
+                    showSensorActionPicker("用力摇/甩一下手机", "sensor_shake_action", false);
+                } else if (which == 2) {
+                    showFaceDownPicker();
+                } else if (which == 3) {
+                    sensorNightAuto = !sensorNightAuto;
+                    prefs.edit().putBoolean("sensor_night_auto_v2", sensorNightAuto).commit();
+                    vibrateAction(false);
+                    Toast.makeText(ctx, sensorNightAuto
+                            ? "已开启：夜间自动极暗省电，手一动手机秒亮屏"
+                            : "已关闭夜间自动调暗", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        b.setNegativeButton("关闭", null);
+        b.show();
+    }
+
+    private final SensorEventListener sensorListener = new SensorEventListener() {
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
+        @Override
+        public void onSensorChanged(SensorEvent ev) {
+            if (ev == null || ev.sensor == null || ev.values == null || ev.values.length == 0) return;
+            long now = System.currentTimeMillis();
+            int type = ev.sensor.getType();
+
+            if (type == Sensor.TYPE_PROXIMITY) {
+                float v = ev.values[0];
+                float maxR = ev.sensor.getMaximumRange();
+                boolean near = (v < maxR && v < 3.5f);
+                if (near && !proxIsNear) {
+                    proxIsNear = true;
+                    proxNearStartMs = now;
+                } else if (!near && proxIsNear) {
+                    proxIsNear = false;
+                    long dur = now - proxNearStartMs;
+                    if (!faceDownActive && dur >= 35 && dur <= 750 && (now - lastWaveTriggerMs) > 900) {
+                        if (!"OFF".equals(sensorWaveAction)) {
+                            lastWaveTriggerMs = now;
+                            executeSensorAction("挥手", sensorWaveAction);
+                        }
+                    }
+                }
+            } else if (type == Sensor.TYPE_LIGHT) {
+                float lux = ev.values[0];
+                isDarkAmbient = (lux <= 12f);
+                if (sensorNightAuto && isDarkAmbient && !faceDownActive && (now - lastMotionOrWakeMs) > 5000) {
+                    if (sensorBrightnessCb != null && !sensorBrightnessCb.isScreenDimmed()) {
+                        sensorBrightnessCb.onSensorDim(true);
+                    }
+                }
+            } else if (type == Sensor.TYPE_ACCELEROMETER && ev.values.length >= 3) {
+                float ax = ev.values[0];
+                float ay = ev.values[1];
+                float az = ev.values[2];
+
+                // 1. Face-down detection (z < -7.5 m/s^2)
+                if (!"OFF".equals(sensorFaceDownMode)) {
+                    boolean looksDown = (az < -7.5f && Math.abs(ax) < 4.8f && Math.abs(ay) < 4.8f);
+                    if (looksDown) {
+                        faceUpStartMs = 0L;
+                        if (!faceDownActive) {
+                            if (faceDownStartMs == 0L) faceDownStartMs = now;
+                            else if (now - faceDownStartMs >= 550) {
+                                faceDownActive = true;
+                                if (sensorBrightnessCb != null) sensorBrightnessCb.onSensorDim(true);
+                                if ("MUTE_SLEEP".equals(sensorFaceDownMode) || "MIC_SLEEP".equals(sensorFaceDownMode)) {
+                                    if (hub.isConnected() && liveMicOverlay != null && liveMicOverlay.isMicActive()) {
+                                        hub.sendMicStreamReq(false);
+                                    }
+                                }
+                                if ("MUTE_SLEEP".equals(sensorFaceDownMode) && hub.isConnected()) {
+                                    hub.sendSpecialKey("VOL_MUTE");
+                                }
+                                vibrateMs(45);
+                                controlPad.showActionPopup("扣桌休眠");
+                            }
+                        }
+                    } else if (az > -3.0f) {
+                        faceDownStartMs = 0L;
+                        if (faceDownActive) {
+                            if (faceUpStartMs == 0L) faceUpStartMs = now;
+                            else if (now - faceUpStartMs >= 220) {
+                                faceDownActive = false;
+                                faceUpStartMs = 0L;
+                                lastMotionOrWakeMs = now;
+                                if (sensorBrightnessCb != null) sensorBrightnessCb.onSensorWake();
+                                controlPad.showActionPopup("翻面唤醒");
+                            }
+                        }
+                    }
+                }
+
+                // 2. Motion wake when dimmed (night mode or idle power save)
+                if (hasLastAccel) {
+                    float delta = Math.abs(ax - lastAx) + Math.abs(ay - lastAy) + Math.abs(az - lastAz);
+                    if (delta > 1.45f) {
+                        lastMotionOrWakeMs = now;
+                        if (!faceDownActive && sensorBrightnessCb != null && sensorBrightnessCb.isScreenDimmed()) {
+                            sensorBrightnessCb.onSensorWake();
+                        }
+                    } else if (sensorNightAuto && isDarkAmbient && !faceDownActive && (now - lastMotionOrWakeMs) > 6000) {
+                        if (sensorBrightnessCb != null && !sensorBrightnessCb.isScreenDimmed()) {
+                            sensorBrightnessCb.onSensorDim(true);
+                        }
+                    }
+                }
+                lastAx = ax;
+                lastAy = ay;
+                lastAz = az;
+                hasLastAccel = true;
+
+                // 3. Deliberate shake / flick detection
+                if (!faceDownActive && !"OFF".equals(sensorShakeAction)) {
+                    double gForce = Math.sqrt(ax * ax + ay * ay + az * az) / 9.81d;
+                    if (gForce >= 2.35d && (now - lastShakeTriggerMs) > 1200) {
+                        lastShakeTriggerMs = now;
+                        executeSensorAction("甩动", sensorShakeAction);
+                    }
+                }
+            }
+        }
+    };
+
+    public float getManualBrightness() {
+        return BRIGHT_VALS[manualBrightLevel];
+    }
+
+    private void showMicGainPicker() {
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle("麦克风收音灵敏度 (1~5档)");
+        b.setItems(MIC_GAIN_NAMES, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (which >= 0 && which < MIC_GAIN_VALS.length) {
+                    micGainLevel = which;
+                    prefs.edit().putInt("mic_gain_level", which).commit();
+                    hub.setMicGain(MIC_GAIN_VALS[which]);
+                    if (liveMicOverlay != null) liveMicOverlay.invalidate();
+                    vibrateAction(false);
+                    Toast.makeText(ctx, "麦克风灵敏度: " + MIC_GAIN_NAMES[which], Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        b.show();
+    }
+
+    private void showManualBrightnessPicker() {
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle("手动调节屏幕亮度");
+        b.setItems(BRIGHT_NAMES, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (which >= 0 && which < BRIGHT_VALS.length) {
+                    manualBrightLevel = which;
+                    prefs.edit().putInt("manual_bright_level", which).commit();
+                    if (sensorBrightnessCb != null) sensorBrightnessCb.onManualBrightness(BRIGHT_VALS[which]);
+                    vibrateAction(false);
+                    Toast.makeText(ctx, "屏幕亮度: " + BRIGHT_NAMES[which], Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        b.show();
+    }
+
     private void showGestureConfigMenu() {
         String[] items = new String[] {
-                "省电无操作降亮度 (当前: " + (powerSaveEnabled ? "已开启" : "已关闭") + ")",
-                "电量文字大小 (当前: " + BAT_FONT_NAMES[batFontLevel] + ")",
+                "屏幕亮度手动调节 (当前: " + BRIGHT_NAMES[manualBrightLevel] + ")",
+                "麦克风收音灵敏度 (当前: " + (micGainLevel + 1) + "档 · " + MIC_GAIN_VALS[micGainLevel] + "x)",
                 "固定语音区高度 (当前: " + (voiceZoneLocked ? "已固定·防误拖" : "可拖动调节") + ")",
                 "底部语音区高度 (当前: " + voiceZoneHeight + "px)",
+                "传感器快捷与夜间模式 (挥手/甩动/扣桌)",
+                "省电无操作降亮度 (当前: " + (powerSaveEnabled ? "已开启" : "已关闭·常亮") + ")",
+                "电量文字大小 (当前: " + BAT_FONT_NAMES[batFontLevel] + ")",
                 "确认/按键震感 (当前: " + VIBE_NAMES[vibeLevel] + ")",
                 "左侧滑动切换震感 (当前: " + SLIDE_VIBE_NAMES[slideVibeLevel] + ")",
                 "修改【单击】 (当前: " + shortForCode(singleTapCode) + ")",
@@ -387,12 +790,9 @@ public final class RemoteControlView extends LinearLayout {
             @Override
             public void onClick(DialogInterface dialog, int which) {
                 if (which == 0) {
-                    powerSaveEnabled = !powerSaveEnabled;
-                    prefs.edit().putBoolean("power_save_dim", powerSaveEnabled).commit();
-                    vibrateAction(false);
-                    Toast.makeText(ctx, powerSaveEnabled ? "已开启：15秒无操作自动降亮度省电，一碰即亮" : "已关闭自动降亮度", Toast.LENGTH_SHORT).show();
+                    showManualBrightnessPicker();
                 } else if (which == 1) {
-                    showBatteryFontPicker();
+                    showMicGainPicker();
                 } else if (which == 2) {
                     voiceZoneLocked = !voiceZoneLocked;
                     prefs.edit().putBoolean("voice_zone_locked", voiceZoneLocked).commit();
@@ -404,10 +804,20 @@ public final class RemoteControlView extends LinearLayout {
                 } else if (which == 3) {
                     showVoiceHeightPicker();
                 } else if (which == 4) {
-                    showVibrationPicker();
+                    showSensorConfigMenu();
                 } else if (which == 5) {
-                    showSlideVibrationPicker();
+                    powerSaveEnabled = !powerSaveEnabled;
+                    prefs.edit().putBoolean("power_save_dim_v2", powerSaveEnabled).commit();
+                    vibrateAction(false);
+                    if (!powerSaveEnabled && sensorBrightnessCb != null) sensorBrightnessCb.onSensorWake();
+                    Toast.makeText(ctx, powerSaveEnabled ? "已开启：15秒无操作自动降亮度省电" : "已关闭省电降亮度：保持常亮", Toast.LENGTH_SHORT).show();
                 } else if (which == 6) {
+                    showBatteryFontPicker();
+                } else if (which == 7) {
+                    showVibrationPicker();
+                } else if (which == 8) {
+                    showSlideVibrationPicker();
+                } else if (which == 9) {
                     showCommandPicker("设置【单击】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
@@ -416,7 +826,7 @@ public final class RemoteControlView extends LinearLayout {
                             controlPad.invalidate();
                         }
                     });
-                } else if (which == 7) {
+                } else if (which == 10) {
                     showCommandPicker("设置【双击】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
@@ -425,7 +835,7 @@ public final class RemoteControlView extends LinearLayout {
                             controlPad.invalidate();
                         }
                     });
-                } else if (which == 8) {
+                } else if (which == 11) {
                     showCommandPicker("设置【长按】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
@@ -434,7 +844,7 @@ public final class RemoteControlView extends LinearLayout {
                             controlPad.invalidate();
                         }
                     });
-                } else if (which == 9) {
+                } else if (which == 12) {
                     triggerOtaCheck();
                 }
             }
@@ -488,7 +898,7 @@ public final class RemoteControlView extends LinearLayout {
             batStartPct = -1;
             batStartMs = 0L;
             int remMins = Math.max(5, Math.round((100 - pct) * 1.4f));
-            line1 = "⚡" + pct + "%";
+            line1 = "充电 " + pct + "%";
             line2 = formatDuration(remMins);
             hudColor = 0xFF34D399;
         } else {
@@ -943,19 +1353,30 @@ public final class RemoteControlView extends LinearLayout {
         private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint handlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint iconFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint iconStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint barBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint barFgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint badgeBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint badgeTxtPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stopBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stopTxtPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF panelRect = new RectF();
         private final RectF handleRect = new RectF();
+        private final RectF gainBadgeRect = new RectF();
         private final RectF stopBtnRect = new RectF();
         private final RectF barRect = new RectF();
+        private final RectF micHeadRect = new RectF();
+        private final RectF micArcRect = new RectF();
+
         private boolean micActive = false;
-        private String appLabel = "语音控制";
+        private String appLabel = "语音收音";
         private int audioLevel = 0;
+        private final float[] waveHist = new float[16];
+        private int wavePhase = 0;
 
         private boolean draggingResize = false;
         private float dragStartRawY = 0f;
@@ -969,37 +1390,96 @@ public final class RemoteControlView extends LinearLayout {
             handlePaint.setStyle(Paint.Style.FILL);
             handlePaint.setColor(0xFF64748B);
 
-            titlePaint.setTextSize(15f);
+            iconFillPaint.setStyle(Paint.Style.FILL);
+            iconStrokePaint.setStyle(Paint.Style.STROKE);
+            iconStrokePaint.setStrokeWidth(2.2f);
+            iconStrokePaint.setStrokeCap(Paint.Cap.ROUND);
+            haloPaint.setStyle(Paint.Style.FILL);
+
+            titlePaint.setTextSize(14.5f);
             titlePaint.setFakeBoldText(true);
 
             subPaint.setColor(0xFF94A3B8);
             subPaint.setTextSize(11f);
 
             barBgPaint.setStyle(Paint.Style.FILL);
-            barBgPaint.setColor(0xFF1E293B);
+            barBgPaint.setColor(0xFF132A2E);
             barFgPaint.setStyle(Paint.Style.FILL);
-            barFgPaint.setColor(0xFF34D399);
+
+            badgeBgPaint.setStyle(Paint.Style.FILL);
+            badgeBgPaint.setColor(0xCC1E293B);
+            badgeTxtPaint.setColor(0xFF38BDF8);
+            badgeTxtPaint.setTextSize(11f);
+            badgeTxtPaint.setFakeBoldText(true);
+            badgeTxtPaint.setTextAlign(Paint.Align.CENTER);
 
             stopBgPaint.setStyle(Paint.Style.FILL);
             stopBgPaint.setColor(0xFFDC2626);
             stopTxtPaint.setColor(0xFFFFFFFF);
-            stopTxtPaint.setTextSize(13f);
+            stopTxtPaint.setTextSize(12.5f);
             stopTxtPaint.setFakeBoldText(true);
             stopTxtPaint.setTextAlign(Paint.Align.CENTER);
         }
 
+        boolean isMicActive() { return micActive; }
+
         void setMicActive(boolean active, String appName) {
             this.micActive = active;
-            this.appLabel = (appName != null && appName.length() > 0) ? appName : "语音转文字";
-            if (!active) this.audioLevel = 0;
+            if (appName != null && appName.length() > 0) {
+                this.appLabel = appName;
+            } else if (!active) {
+                this.appLabel = "语音收音";
+            }
+            if (!active) {
+                this.audioLevel = 0;
+                for (int i = 0; i < waveHist.length; i++) waveHist[i] = 0f;
+            }
             invalidate();
         }
 
         void setLevel(int level) {
-            if (!micActive) return;
             int clamped = level < 0 ? 0 : (level > 100 ? 100 : level);
-            this.audioLevel = (this.audioLevel + clamped * 2) / 3;
+            if (!micActive && clamped > 0) {
+                micActive = true;
+            }
+            if (!micActive) return;
+            this.audioLevel = (this.audioLevel + clamped * 3) / 4;
+            wavePhase++;
+            // Shift waveform history left and shape symmetric organic bars
+            for (int i = 0; i < waveHist.length - 1; i++) {
+                waveHist[i] = waveHist[i + 1] * 0.92f;
+            }
+            float base = Math.max(8f, this.audioLevel);
+            waveHist[waveHist.length - 1] = base;
             invalidate();
+        }
+
+        private void drawMicIcon(Canvas canvas, float cx, float cy, float scale, boolean active) {
+            int col = active ? 0xFF34D399 : 0xFF38BDF8;
+            if (active) {
+                float pulseR = (15f + (audioLevel * 0.10f)) * scale;
+                haloPaint.setColor(0x3810B981);
+                canvas.drawCircle(cx, cy, pulseR, haloPaint);
+                haloPaint.setColor(0x2210B981);
+                canvas.drawCircle(cx, cy, pulseR + 5f * scale, haloPaint);
+            } else {
+                haloPaint.setColor(0x2838BDF8);
+                canvas.drawCircle(cx, cy, 14f * scale, haloPaint);
+            }
+            iconFillPaint.setColor(col);
+            iconStrokePaint.setColor(col);
+            // Mic capsule
+            float mw = 4.2f * scale;
+            float mh = 7.2f * scale;
+            micHeadRect.set(cx - mw, cy - mh - 2f * scale, cx + mw, cy + 2.2f * scale);
+            canvas.drawRoundRect(micHeadRect, mw, mw, iconFillPaint);
+            // U-bracket arc
+            float aw = 7.2f * scale;
+            micArcRect.set(cx - aw, cy - 4.2f * scale, cx + aw, cy + 5.6f * scale);
+            canvas.drawArc(micArcRect, 0f, 180f, false, iconStrokePaint);
+            // Stem & base
+            canvas.drawLine(cx, cy + 5.6f * scale, cx, cy + 9.6f * scale, iconStrokePaint);
+            canvas.drawLine(cx - 4.8f * scale, cy + 9.6f * scale, cx + 4.8f * scale, cy + 9.6f * scale, iconStrokePaint);
         }
 
         @Override
@@ -1009,78 +1489,98 @@ public final class RemoteControlView extends LinearLayout {
             if (w <= 0 || h <= 0) return;
 
             panelRect.set(3f, 2f, w - 3f, h - 3f);
-            bgPaint.setColor(micActive ? 0xF0062C22 : 0xE00F1E2E);
+            bgPaint.setColor(micActive ? 0xF2052721 : 0xE80C1728);
             borderPaint.setColor(micActive ? 0xFF10B981 : 0xFF334155);
-            canvas.drawRoundRect(panelRect, 12f, 12f, bgPaint);
-            canvas.drawRoundRect(panelRect, 12f, 12f, borderPaint);
+            canvas.drawRoundRect(panelRect, 14f, 14f, bgPaint);
+            canvas.drawRoundRect(panelRect, 14f, 14f, borderPaint);
 
-            // Top drag handle bar for height resizing (hidden when locked)
             if (!voiceZoneLocked) {
                 float hw = 38f;
-                handleRect.set((w - hw) * 0.5f, 7f, (w + hw) * 0.5f, 11f);
+                handleRect.set((w - hw) * 0.5f, 7f, (w + hw) * 0.5f, 10.5f);
                 handlePaint.setColor(draggingResize ? 0xFF38BDF8 : 0xFF64748B);
                 canvas.drawRoundRect(handleRect, 2f, 2f, handlePaint);
             }
 
+            // Sensitivity badge at top-right (tappable to adjust 1~5档 directly!)
+            float badgeW = 54f;
+            float badgeH = 20f;
+            gainBadgeRect.set(w - badgeW - 9f, 9f, w - 9f, 9f + badgeH);
+            canvas.drawRoundRect(gainBadgeRect, 8f, 8f, badgeBgPaint);
+            canvas.drawText("敏 " + (micGainLevel + 1) + "档", gainBadgeRect.centerX(), gainBadgeRect.centerY() + 3.8f, badgeTxtPaint);
+
             if (!micActive) {
-                titlePaint.setTextAlign(Paint.Align.CENTER);
+                float iconCx = 30f;
+                float iconCy = h * 0.52f;
+                drawMicIcon(canvas, iconCx, iconCy, 1.0f, false);
+
+                titlePaint.setTextAlign(Paint.Align.LEFT);
                 titlePaint.setColor(0xFF34D399);
+                float textX = 52f;
                 if (voiceZoneLocked) {
-                    float cy = h * 0.5f + 5f;
-                    canvas.drawText("语音控制 · 点击说话", w * 0.5f, cy, titlePaint);
+                    canvas.drawText("语音控制 · 点击说话", textX, h * 0.52f + 5f, titlePaint);
                 } else {
-                    subPaint.setTextAlign(Paint.Align.CENTER);
-                    float cy = (h + 10f) * 0.5f;
-                    canvas.drawText("语音控制 · 点击说话", w * 0.5f, cy - 2f, titlePaint);
-                    canvas.drawText("拖动顶边可调高度", w * 0.5f, cy + 16f, subPaint);
+                    subPaint.setTextAlign(Paint.Align.LEFT);
+                    canvas.drawText("语音控制 · 点击说话", textX, h * 0.52f - 1f, titlePaint);
+                    canvas.drawText("拖动顶边可调高度", textX, h * 0.52f + 15f, subPaint);
                 }
                 return;
             }
 
-            float stopW = Math.min(58f, w * 0.27f);
-            float stopH = Math.min(34f, Math.max(26f, h * 0.36f));
-            float stopLeft = w - stopW - 10f;
-            float stopTop = 16f + (h - 20f - stopH) * 0.5f;
-            stopBtnRect.set(stopLeft, stopTop, stopLeft + stopW, stopTop + stopH);
+            // Active live voice mode: glowing mic icon + 16-bar real-time dynamic waveform + Stop button
+            float iconCx = 27f;
+            float iconCy = h * 0.34f + 4f;
+            drawMicIcon(canvas, iconCx, iconCy, 0.95f, true);
 
-            float textLeft = 12f;
             titlePaint.setTextAlign(Paint.Align.LEFT);
             titlePaint.setColor(0xFF34D399);
+            canvas.drawText(appLabel, 48f, iconCy + 2f, titlePaint);
             subPaint.setTextAlign(Paint.Align.LEFT);
-            canvas.drawText("● " + appLabel, textLeft, 16f + (h - 16f) * 0.28f, titlePaint);
-            canvas.drawText("正在收音 · 请说话", textLeft, 16f + (h - 16f) * 0.54f, subPaint);
+            subPaint.setColor(0xFF6EE7B7);
+            canvas.drawText(audioLevel > 8 ? "正在收音 · 声波实时传输" : "已开麦 · 请直接说话", 48f, iconCy + 16f, subPaint);
 
-            float meterLeft = textLeft;
-            float meterRight = stopLeft - 8f;
-            float meterTop = 16f + (h - 16f) * 0.68f;
-            float meterBottom = h - 10f;
-            if (meterRight > meterLeft + 24f && meterBottom > meterTop + 5f) {
-                int bars = 10;
-                float gap = 3f;
-                float bw = (meterRight - meterLeft - gap * (bars - 1)) / bars;
-                int lit = (audioLevel * bars + 50) / 100;
-                if (lit < 1 && audioLevel > 4) lit = 1;
+            float stopW = Math.min(54f, w * 0.25f);
+            float stopH = 28f;
+            float stopLeft = w - stopW - 9f;
+            float stopTop = h - stopH - 9f;
+            stopBtnRect.set(stopLeft, stopTop, stopLeft + stopW, stopTop + stopH);
+            canvas.drawRoundRect(stopBtnRect, 9f, 9f, stopBgPaint);
+            canvas.drawText("停止", stopBtnRect.centerX(), stopBtnRect.centerY() + 4.2f, stopTxtPaint);
+
+            // 16-bar symmetric real-time waveform visualizer
+            float waveLeft = 12f;
+            float waveRight = stopLeft - 8f;
+            float waveBottom = h - 9f;
+            float waveMaxH = Math.max(18f, Math.min(34f, h * 0.34f));
+            float waveCenterY = waveBottom - waveMaxH * 0.5f;
+            if (waveRight > waveLeft + 36f) {
+                int bars = waveHist.length;
+                float gap = 2.5f;
+                float bw = (waveRight - waveLeft - gap * (bars - 1)) / bars;
                 for (int i = 0; i < bars; i++) {
-                    float bx = meterLeft + i * (bw + gap);
-                    barRect.set(bx, meterTop, bx + bw, meterBottom);
-                    if (i < lit) {
-                        barFgPaint.setColor(i >= 8 ? 0xFFF59E0B : 0xFF34D399);
-                        canvas.drawRoundRect(barRect, 3f, 3f, barFgPaint);
-                    } else {
-                        canvas.drawRoundRect(barRect, 3f, 3f, barBgPaint);
-                    }
+                    float bx = waveLeft + i * (bw + gap);
+                    // Background slot
+                    barRect.set(bx, waveBottom - waveMaxH, bx + bw, waveBottom);
+                    canvas.drawRoundRect(barRect, 2.5f, 2.5f, barBgPaint);
+
+                    // Envelope curve so center bars rise higher like a pro equalizer
+                    float centerDist = Math.abs(i - (bars - 1) * 0.5f) / ((bars - 1) * 0.5f);
+                    float env = 1.0f - centerDist * 0.35f;
+                    float val = waveHist[i] * env;
+                    float bh = Math.max(4f, (val / 100f) * waveMaxH);
+                    barRect.set(bx, waveCenterY - bh * 0.5f, bx + bw, waveCenterY + bh * 0.5f);
+                    if (val >= 72f) barFgPaint.setColor(0xFFF59E0B);
+                    else if (val >= 38f) barFgPaint.setColor(0xFF22D3EE);
+                    else barFgPaint.setColor(0xFF10B981);
+                    canvas.drawRoundRect(barRect, 2.5f, 2.5f, barFgPaint);
                 }
             }
-
-            canvas.drawRoundRect(stopBtnRect, 9f, 9f, stopBgPaint);
-            canvas.drawText("停止", stopBtnRect.centerX(), stopBtnRect.centerY() + 4.5f, stopTxtPaint);
         }
 
         @Override
         public boolean onTouchEvent(MotionEvent ev) {
             int act = ev.getAction() & MotionEvent.ACTION_MASK;
             if (act == MotionEvent.ACTION_DOWN) {
-                if (!voiceZoneLocked && ev.getY() <= 28f) {
+                if (!voiceZoneLocked && ev.getY() <= 28f && ev.getX() < gainBadgeRect.left - 4f) {
                     draggingResize = true;
                     dragStartRawY = ev.getRawY();
                     dragStartHeight = getHeight();
@@ -1104,15 +1604,23 @@ public final class RemoteControlView extends LinearLayout {
                     return true;
                 }
                 if (act == MotionEvent.ACTION_UP) {
+                    // Tap on top-right sensitivity badge directly opens 1~5档 picker!
+                    if (gainBadgeRect.contains(ev.getX(), ev.getY())) {
+                        vibrateAction(false);
+                        showMicGainPicker();
+                        return true;
+                    }
                     if (!hub.isConnected()) {
-                        Toast.makeText(ctx, "请先连上电脑端 PocketHubInput v1.9.9", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(ctx, "请先连上电脑端 PocketHubInput", Toast.LENGTH_SHORT).show();
                         return true;
                     }
                     vibrateMs(VIBE_MS[vibeLevel]);
                     if (micActive) {
+                        setMicActive(false, "");
                         hub.sendMicStreamReq(false);
                         controlPad.showActionPopup("停止语音");
                     } else {
+                        setMicActive(true, "语音收音");
                         hub.sendMicStreamReq(true);
                         controlPad.showActionPopup("开启语音");
                     }

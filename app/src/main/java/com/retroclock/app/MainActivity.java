@@ -48,7 +48,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
 
     private static final long MENU_AUTO_HIDE_MS = 10000L;
     private static final long IDLE_DIM_DELAY_MS = 15000L;
-    private static final float ACTIVE_BRIGHTNESS = 0.42f;
+    private static final float ACTIVE_BRIGHTNESS = 1.0f;
     private static final float IDLE_DIM_BRIGHTNESS = 0.06f;
     private static final int[] MEDITATION_PRESETS = { 5, 10, 15, 25, 45 };
 
@@ -334,6 +334,33 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
 
         // 2. Clean full-height Remote Control view
         remoteView = new RemoteControlView(this, remoteHub);
+        remoteView.setSensorBrightnessCallback(new RemoteControlView.SensorBrightnessCallback() {
+            @Override
+            public void onSensorDim(boolean ultraDark) {
+                uiHandler.removeCallbacks(idleDimRunnable);
+                screenDimmed = true;
+                applyWindowBrightness(ultraDark ? 0.01f : IDLE_DIM_BRIGHTNESS);
+            }
+
+            @Override
+            public void onSensorWake() {
+                pokeActiveBrightness();
+            }
+
+            @Override
+            public boolean isScreenDimmed() {
+                return screenDimmed;
+            }
+
+            @Override
+            public void onManualBrightness(float brightness) {
+                currentBrightness = brightness;
+                screenDimmed = false;
+                applyWindowBrightness(currentBrightness);
+            }
+        });
+        currentBrightness = remoteView.getManualBrightness();
+        applyWindowBrightness(currentBrightness);
         remoteView.setOtaButtonCallback(new RemoteControlView.OtaButtonCallback() {
             @Override
             public void onOtaLabelChanged(String label, int bgColor) {
@@ -552,12 +579,14 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         acquireKeepAwakeLock();
         applyWindowBrightness(currentBrightness);
         pokeActiveBrightness();
+        if (remoteView != null) remoteView.startSensors();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         uiHandler.removeCallbacks(idleDimRunnable);
+        if (remoteView != null) remoteView.stopSensors();
         releaseKeepAwakeLock();
     }
 

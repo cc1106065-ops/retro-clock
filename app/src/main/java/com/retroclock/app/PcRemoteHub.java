@@ -127,6 +127,17 @@ public final class PcRemoteHub {
     private volatile MicStreamListener micStreamListener = null;
     public void setMicStreamListener(MicStreamListener listener) { this.micStreamListener = listener; }
     private volatile boolean micStreamActive = false;
+    private volatile float micGain = 2.4f;
+
+    public void setMicGain(float gain) {
+        if (gain < 0.8f) gain = 0.8f;
+        if (gain > 5.0f) gain = 5.0f;
+        this.micGain = gain;
+    }
+
+    public float getMicGain() {
+        return this.micGain;
+    }
     private volatile ServerSocket micServer = null;
     private volatile Socket activeMicClient = null;
     public boolean isMicStreaming() { return micStreamActive; }
@@ -763,6 +774,13 @@ public final class PcRemoteHub {
             out.flush();
 
             ar.startRecording();
+            final MicStreamListener startMl = micStreamListener;
+            if (startMl != null) {
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() { startMl.onMicStreamState(true, "实时收音", ""); }
+                });
+            }
             int chunkSamples = (sampleRate == 16000) ? 640 : 320; // 40ms low-latency frame
             short[] sBuf = new short[chunkSamples];
             byte[] bBuf = new byte[chunkSamples * 2];
@@ -772,8 +790,12 @@ public final class PcRemoteHub {
                 int read = ar.read(sBuf, 0, sBuf.length);
                 if (read <= 0) continue;
                 long sumSq = 0L;
+                float g = micGain;
                 for (int i = 0; i < read; i++) {
-                    int v = (int) (sBuf[i] * 1.5f);
+                    float sample = sBuf[i] * g;
+                    if (sample > 26000f) sample = 26000f + (sample - 26000f) * 0.25f;
+                    else if (sample < -26000f) sample = -26000f + (sample + 26000f) * 0.25f;
+                    int v = (int) sample;
                     if (v > 32767) v = 32767;
                     else if (v < -32768) v = -32768;
                     bBuf[i * 2] = (byte) (v & 0xFF);
@@ -783,10 +805,11 @@ public final class PcRemoteHub {
                 out.write(bBuf, 0, read * 2);
 
                 long now = System.currentTimeMillis();
-                if (now - lastLevelPost >= 80L) {
+                if (now - lastLevelPost >= 55L) {
                     lastLevelPost = now;
                     double rms = Math.sqrt((double) sumSq / Math.max(1, read));
-                    final int lvl = Math.min(100, (int) (rms * 100.0 / 9000.0));
+                    double norm = Math.min(1.0d, rms / 3600.0d);
+                    final int lvl = Math.min(100, (int) (Math.pow(norm, 0.65d) * 100.0d));
                     final MicStreamListener ml = micStreamListener;
                     if (ml != null) {
                         mainHandler.post(new Runnable() {
