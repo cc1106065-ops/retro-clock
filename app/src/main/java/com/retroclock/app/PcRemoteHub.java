@@ -309,6 +309,9 @@ public final class PcRemoteHub {
             hello.put("type", "hello");
             hello.put("device", Build.MODEL != null ? Build.MODEL : "Android2.3");
             hello.put("port", TCP_PORT);
+            hello.put("legacy_ota", true);
+            hello.put("verCode", 4);
+            hello.put("httpPort", LanStatusServer.HTTP_PORT);
             sendLineToSession(session, hello.toString());
 
             // Auto-pull latest synced layout/config from PC (synced from main phone!)

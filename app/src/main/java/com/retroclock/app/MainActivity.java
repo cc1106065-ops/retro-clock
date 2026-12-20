@@ -9,7 +9,9 @@ import android.content.pm.ActivityInfo;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
 import android.os.BatteryManager;
+import android.net.Uri;
 import android.os.Bundle;
+import java.io.File;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
@@ -95,7 +97,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         remoteHub.addStatusListener(this);
         remoteHub.start();
 
-        lanServer = new LanStatusServer(new LanStatusServer.Callback() {
+        lanServer = new LanStatusServer(this, new LanStatusServer.Callback() {
             @Override
             public void onStatusTextPushed(final String text) {
                 uiHandler.post(new Runnable() {
@@ -122,6 +124,24 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
                     @Override
                     public void run() {
                         toggleMeditation(minutes > 0 ? minutes : 10);
+                    }
+                });
+            }
+
+            @Override
+            public void onOtaApkReceived(final File apkFile) {
+                uiHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        Toast.makeText(MainActivity.this, "已收到新版本安装包，正在打开安装...", Toast.LENGTH_LONG).show();
+                        try {
+                            Intent intent = new Intent(Intent.ACTION_VIEW);
+                            intent.setDataAndType(Uri.fromFile(apkFile), "application/vnd.android.package-archive");
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(intent);
+                        } catch (Throwable t) {
+                            Toast.makeText(MainActivity.this, "调起安装失败: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                        }
                     }
                 });
             }
