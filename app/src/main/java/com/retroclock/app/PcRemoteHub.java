@@ -651,7 +651,7 @@ public final class PcRemoteHub {
                 Socket sock = new Socket();
                 sock.connect(new InetSocketAddress(pcIp, rport), 1800);
                 if (clients.isEmpty()) {
-                    handleCtrlClient(sock);
+                    handleNewControlClient(sock);
                 } else {
                     try { sock.close(); } catch (Throwable ignored) {}
                 }
