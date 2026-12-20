@@ -34,7 +34,7 @@ import android.widget.Toast;
 import java.io.File;
 
 /**
- * RetroClock + PC Remote Control v3.0.0 for Android 2.3.5 (API 10 / Lenovo A278t)
+ * RetroClock + PC Remote Control v3.1.0 for Android 2.3.5 (API 10 / Lenovo A278t)
  * - Ultra-clean full-screen UI:
  *   * Top-left big Traffic-Light Status LED (Bright Green = PC Connected, Bright Red = Disconnected)
  *   * Right-edge draggable round menu dot ("≡") opens 2-row floating menu (Tabs + 滚轮/光标 + 设置 + 查更新), auto-collapses in 10s
@@ -487,6 +487,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         FrameLayout.LayoutParams micLp = new FrameLayout.LayoutParams(44, 44, Gravity.BOTTOM | Gravity.RIGHT);
         micLp.bottomMargin = 10;
         micLp.rightMargin = 8;
+        voiceMicDot.setVisibility(View.GONE);
         root.addView(voiceMicDot, micLp);
 
         remoteHub.setVoiceResultListener(new PcRemoteHub.VoiceResultListener() {
@@ -514,7 +515,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
                 } else {
                     if (remoteView != null) remoteView.setLiveMicState(false, "");
                     if (voiceMicDot != null) {
-                        voiceMicDot.setVisibility(currentTab == TAB_TOUCHPAD ? View.VISIBLE : View.GONE);
+                        voiceMicDot.setVisibility(View.GONE);
                     }
                     if (statusMsg != null && statusMsg.length() > 0) {
                         Toast.makeText(MainActivity.this, statusMsg, Toast.LENGTH_LONG).show();
@@ -588,7 +589,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         remoteView.setVisibility(tab == TAB_TOUCHPAD ? View.VISIBLE : View.GONE);
         sunflowerView.setVisibility(tab == TAB_SUNFLOWER ? View.VISIBLE : View.GONE);
         toolboxView.setVisibility(tab == TAB_TOOLBOX ? View.VISIBLE : View.GONE);
-        if (voiceMicDot != null) voiceMicDot.setVisibility(tab == TAB_TOUCHPAD ? View.VISIBLE : View.GONE);
+        if (voiceMicDot != null) voiceMicDot.setVisibility(View.GONE);
 
         btnTabClock.setBackgroundColor(tab == TAB_CLOCK ? 0xFF0284C7 : 0xFF1E293B);
         btnTabTouchpad.setBackgroundColor(tab == TAB_TOUCHPAD ? 0xFF0284C7 : 0xFF1E293B);

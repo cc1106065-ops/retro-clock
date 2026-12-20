@@ -33,7 +33,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.0.0";
+    private static final String APP_VER_NAME = "v3.1.0";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -87,6 +87,7 @@ public final class RemoteControlView extends LinearLayout {
     private int slideVibeLevel; // default 2 = 轻柔 (18ms)
     private int batFontLevel;   // default 2 = 大 (16f)
     private boolean powerSaveEnabled = true;
+    private int voiceZoneHeight = 96;
 
     // Battery runtime estimation state
     private int batStartPct = -1;
@@ -111,6 +112,9 @@ public final class RemoteControlView extends LinearLayout {
         batFontLevel = prefs.getInt("bat_font_level", 2);
         if (batFontLevel < 0 || batFontLevel >= BAT_FONT_SIZES.length) batFontLevel = 2;
         powerSaveEnabled = prefs.getBoolean("power_save_dim", true);
+        voiceZoneHeight = prefs.getInt("voice_zone_height", 96);
+        if (voiceZoneHeight < 64) voiceZoneHeight = 64;
+        if (voiceZoneHeight > 240) voiceZoneHeight = 240;
 
         setOrientation(HORIZONTAL);
         setBackgroundColor(0xFF090E1A);
@@ -126,10 +130,11 @@ public final class RemoteControlView extends LinearLayout {
             protected void onSizeChanged(int w, int h, int oldw, int oldh) {
                 super.onSizeChanged(w, h, oldw, oldh);
                 if (h > 0 && liveMicOverlay != null) {
-                    int targetH = Math.max(96, h / 3);
+                    int maxH = Math.max(88, (int) (h * 0.55f));
+                    int clamped = Math.max(64, Math.min(voiceZoneHeight, maxH));
                     FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) liveMicOverlay.getLayoutParams();
-                    if (lp != null && lp.height != targetH) {
-                        lp.height = targetH;
+                    if (lp != null && lp.height != clamped) {
+                        lp.height = clamped;
                         liveMicOverlay.setLayoutParams(lp);
                     }
                 }
@@ -142,9 +147,9 @@ public final class RemoteControlView extends LinearLayout {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         liveMicOverlay = new LiveMicOverlayView(context);
-        liveMicOverlay.setVisibility(View.GONE);
+        liveMicOverlay.setVisibility(View.VISIBLE);
         FrameLayout.LayoutParams micOverlayLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, 120, Gravity.BOTTOM);
+                FrameLayout.LayoutParams.MATCH_PARENT, voiceZoneHeight, Gravity.BOTTOM);
         rightContainer.addView(liveMicOverlay, micOverlayLp);
 
         addView(rightContainer, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
@@ -236,6 +241,13 @@ public final class RemoteControlView extends LinearLayout {
 
     private void executeCommand(String code, boolean isLong) {
         vibrateAction(isLong);
+        String fbLabel;
+        if ("SMART_COPY_ENTER".equals(code)) {
+            fbLabel = hub.pcHasSelection ? "复制" : "回车";
+        } else {
+            fbLabel = shortForCode(code);
+        }
+        controlPad.showActionPopup(fbLabel);
         if ("CLEAR_LOCK".equals(code)) {
             hub.sendLockCmd("clear");
             Toast.makeText(ctx, "已解除窗口锁定", Toast.LENGTH_SHORT).show();
@@ -320,10 +332,40 @@ public final class RemoteControlView extends LinearLayout {
         builder.show();
     }
 
+    private void applyVoiceZoneHeight(int px) {
+        int maxH = rightContainer.getHeight() > 0 ? Math.max(88, (int) (rightContainer.getHeight() * 0.55f)) : 240;
+        int clamped = Math.max(64, Math.min(px, maxH));
+        voiceZoneHeight = clamped;
+        prefs.edit().putInt("voice_zone_height", clamped).commit();
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) liveMicOverlay.getLayoutParams();
+        if (lp != null) {
+            lp.height = clamped;
+            liveMicOverlay.setLayoutParams(lp);
+        }
+    }
+
+    private void showVoiceHeightPicker() {
+        final String[] names = new String[] { "紧凑 (72px)", "标准 (100px)", "较大 (136px)", "超大 (176px)" };
+        final int[] vals = new int[] { 72, 100, 136, 176 };
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle("底部语音区高度（也可直接拖动顶边调节）");
+        b.setItems(names, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (which >= 0 && which < vals.length) {
+                    applyVoiceZoneHeight(vals[which]);
+                    vibrateAction(false);
+                }
+            }
+        });
+        b.show();
+    }
+
     private void showGestureConfigMenu() {
         String[] items = new String[] {
                 "省电无操作降亮度 (当前: " + (powerSaveEnabled ? "已开启" : "已关闭") + ")",
-                "续航文字大小 (当前: " + BAT_FONT_NAMES[batFontLevel] + ")",
+                "电量文字大小 (当前: " + BAT_FONT_NAMES[batFontLevel] + ")",
+                "底部语音区高度 (当前: " + voiceZoneHeight + "px，也可直接拖顶边)",
                 "确认/按键震感 (当前: " + VIBE_NAMES[vibeLevel] + ")",
                 "左侧滑动切换震感 (当前: " + SLIDE_VIBE_NAMES[slideVibeLevel] + ")",
                 "修改【单击】 (当前: " + shortForCode(singleTapCode) + ")",
@@ -344,34 +386,39 @@ public final class RemoteControlView extends LinearLayout {
                 } else if (which == 1) {
                     showBatteryFontPicker();
                 } else if (which == 2) {
-                    showVibrationPicker();
+                    showVoiceHeightPicker();
                 } else if (which == 3) {
-                    showSlideVibrationPicker();
+                    showVibrationPicker();
                 } else if (which == 4) {
+                    showSlideVibrationPicker();
+                } else if (which == 5) {
                     showCommandPicker("设置【单击】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
                             singleTapCode = code;
                             prefs.edit().putString("gesture_single", code).putBoolean("user_customized", true).commit();
+                            controlPad.invalidate();
                         }
                     });
-                } else if (which == 5) {
+                } else if (which == 6) {
                     showCommandPicker("设置【双击】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
                             doubleTapCode = code;
                             prefs.edit().putString("gesture_double", code).putBoolean("user_customized", true).commit();
+                            controlPad.invalidate();
                         }
                     });
-                } else if (which == 6) {
+                } else if (which == 7) {
                     showCommandPicker("设置【长按】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
                             longPressCode = code;
                             prefs.edit().putString("gesture_long", code).putBoolean("user_customized", true).commit();
+                            controlPad.invalidate();
                         }
                     });
-                } else if (which == 7) {
+                } else if (which == 8) {
                     triggerOtaCheck();
                 }
             }
@@ -418,15 +465,15 @@ public final class RemoteControlView extends LinearLayout {
         if (full || (charging && pct >= 100)) {
             batStartPct = -1;
             batStartMs = 0L;
-            line1 = "电量 100%";
+            line1 = "100%";
             line2 = "已充满";
             hudColor = 0xFF34D399;
         } else if (charging) {
             batStartPct = -1;
             batStartMs = 0L;
             int remMins = Math.max(5, Math.round((100 - pct) * 1.4f));
-            line1 = "充电中 " + pct + "%";
-            line2 = "约" + formatDuration(remMins) + "充满";
+            line1 = "⚡" + pct + "%";
+            line2 = formatDuration(remMins);
             hudColor = 0xFF34D399;
         } else {
             if (batStartPct < 0 || pct > batStartPct) {
@@ -443,8 +490,8 @@ public final class RemoteControlView extends LinearLayout {
                 minsPerPct = observed * 0.7f + minsPerPct * 0.3f;
             }
             int estMins = Math.max(1, Math.round(pct * minsPerPct));
-            line1 = "电量 " + pct + "%";
-            line2 = "预计还能用 " + formatDuration(estMins);
+            line1 = pct + "%";
+            line2 = formatDuration(estMins);
             hudColor = pct <= 15 ? 0xFFF87171 : (pct <= 30 ? 0xFFFBBF24 : 0xFFCBD5E1);
         }
         controlPad.setBatteryHud(line1, line2, hudColor);
@@ -455,7 +502,7 @@ public final class RemoteControlView extends LinearLayout {
         int h = totalMins / 60;
         int m = totalMins % 60;
         if (m == 0) return h + "小时";
-        return h + "小时" + m + "分";
+        return h + "小时" + m + "分钟";
     }
 
     public void refreshStatus() {
@@ -640,6 +687,27 @@ public final class RemoteControlView extends LinearLayout {
         private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint batPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint hintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint popupBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint popupBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint popupTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF popupRect = new RectF();
+        private String actionPopupText = "";
+        private final Runnable hidePopupRunnable = new Runnable() {
+            @Override
+            public void run() {
+                actionPopupText = "";
+                invalidate();
+            }
+        };
+
+        void showActionPopup(String label) {
+            if (label == null || label.length() == 0) return;
+            actionPopupText = "✓ " + label;
+            handler.removeCallbacks(hidePopupRunnable);
+            handler.postDelayed(hidePopupRunnable, 1200L);
+            invalidate();
+        }
         private final RectF box = new RectF();
         private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -687,7 +755,15 @@ public final class RemoteControlView extends LinearLayout {
             titlePaint.setTextAlign(Paint.Align.CENTER);
             titlePaint.setTextSize(15f);
             titlePaint.setFakeBoldText(true);
-            batPaint.setTextAlign(Paint.Align.CENTER);
+            batPaint.setTextAlign(Paint.Align.RIGHT);
+            popupBgPaint.setStyle(Paint.Style.FILL);
+            popupBgPaint.setColor(0xE60F172A);
+            popupBorderPaint.setStyle(Paint.Style.STROKE);
+            popupBorderPaint.setStrokeWidth(2.4f);
+            popupBorderPaint.setColor(0xFF38BDF8);
+            popupTextPaint.setColor(0xFFF8FAFC);
+            popupTextPaint.setFakeBoldText(true);
+            popupTextPaint.setTextAlign(Paint.Align.CENTER);
             batPaint.setTextSize(16f);
             batPaint.setFakeBoldText(true);
         }
@@ -721,20 +797,40 @@ public final class RemoteControlView extends LinearLayout {
             borderPaint.setColor(hasSelection ? 0xFFF59E0B : 0xFF334155);
             canvas.drawRoundRect(box, 10f, 10f, borderPaint);
 
-            float cx = getWidth() * 0.5f;
-            float cy = getHeight() * 0.42f;
-            titlePaint.setColor(hasSelection ? 0xFFFBBF24 : 0xFF38BDF8);
-            canvas.drawText(scrollMode ? "右侧滑屏控制区 (滚轮)" : "右侧滑屏控制区 (光标)", cx, cy, titlePaint);
+            int w = getWidth();
+            int h = getHeight();
 
-            // Non-clickable adjustable-size passive battery runtime watermark pinned at bottom
+            // 1. Top-left gesture hints: 单击 / 双击 / 长按
+            hintPaint.setTextAlign(Paint.Align.LEFT);
+            hintPaint.setTextSize(11.5f);
+            hintPaint.setColor(0xFF94A3B8);
+            canvas.drawText("单击: " + shortForCode(singleTapCode), 10f, 20f, hintPaint);
+            canvas.drawText("双击: " + shortForCode(doubleTapCode), 10f, 36f, hintPaint);
+            canvas.drawText("长按: " + shortForCode(longPressCode), 10f, 52f, hintPaint);
+
+            // 2. Upper-right compact battery ("20%" & "50分钟"), moved cleanly below ≡ menu dot
+            batPaint.setTextAlign(Paint.Align.RIGHT);
             batPaint.setColor(batteryHudColor);
             float bsz = batPaint.getTextSize();
-            float botY = getHeight() - 16f;
+            float rightX = w - 10f;
+            float batY1 = 58f + bsz * 0.6f;
+            canvas.drawText(batteryHudLine1, rightX, batY1, batPaint);
             if (batteryHudLine2 != null && batteryHudLine2.length() > 0) {
-                canvas.drawText(batteryHudLine1, cx, botY - (bsz + 6f), batPaint);
-                canvas.drawText(batteryHudLine2, cx, botY, batPaint);
-            } else {
-                canvas.drawText(batteryHudLine1, cx, botY - 4f, batPaint);
+                canvas.drawText(batteryHudLine2, rightX, batY1 + bsz + 5f, batPaint);
+            }
+
+            // 3. Floating Action Feedback Popup (shows for 1.2s on EVERY tap/slide/key action)
+            if (actionPopupText != null && actionPopupText.length() > 0) {
+                float cx = w * 0.5f;
+                float cy = Math.max(108f, (h - voiceZoneHeight) * 0.56f);
+                popupTextPaint.setTextSize(18f);
+                float tw = popupTextPaint.measureText(actionPopupText);
+                float pw = Math.max(92f, tw + 34f);
+                float ph = 42f;
+                popupRect.set(cx - pw * 0.5f, cy - ph * 0.5f, cx + pw * 0.5f, cy + ph * 0.5f);
+                canvas.drawRoundRect(popupRect, 14f, 14f, popupBgPaint);
+                canvas.drawRoundRect(popupRect, 14f, 14f, popupBorderPaint);
+                canvas.drawText(actionPopupText, cx, cy + 6.5f, popupTextPaint);
             }
         }
 
@@ -812,23 +908,25 @@ public final class RemoteControlView extends LinearLayout {
     public void setLiveMicState(boolean active, String appName) {
         if (liveMicOverlay != null) {
             liveMicOverlay.setMicActive(active, appName);
-            liveMicOverlay.setVisibility(active ? View.VISIBLE : View.GONE);
         }
     }
 
     public void setLiveMicLevel(int level) {
-        if (liveMicOverlay != null && liveMicOverlay.getVisibility() == View.VISIBLE) {
+        if (liveMicOverlay != null) {
             liveMicOverlay.setLevel(level);
         }
     }
 
     /**
-     * Auto-popup Live Virtual Microphone Overlay occupying the bottom 1/3 of the right control pad.
-     * Pops up automatically when PC opens mic (Chrome/Gemini/WeChat), auto-hides when PC stops.
+     * Full-width Adjustable-Height Bottom Voice Control Zone:
+     * - Drag top handle bar up/down to freely resize height (saved automatically)
+     * - Standby: tap anywhere in zone to start live voice control
+     * - Active (auto-triggered by PC Chrome/Gemini or manual tap): shows live 10-bar meter + Stop
      */
     private final class LiveMicOverlayView extends View {
         private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint handlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint barBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -836,27 +934,30 @@ public final class RemoteControlView extends LinearLayout {
         private final Paint stopBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stopTxtPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF panelRect = new RectF();
+        private final RectF handleRect = new RectF();
         private final RectF stopBtnRect = new RectF();
         private final RectF barRect = new RectF();
-        private String appLabel = "电脑麦克风";
+        private boolean micActive = false;
+        private String appLabel = "语音控制";
         private int audioLevel = 0;
+
+        private boolean draggingResize = false;
+        private float dragStartRawY = 0f;
+        private int dragStartHeight = 96;
 
         LiveMicOverlayView(Context context) {
             super(context);
             bgPaint.setStyle(Paint.Style.FILL);
-            bgPaint.setColor(0xEE0B1F2A);
             borderPaint.setStyle(Paint.Style.STROKE);
-            borderPaint.setStrokeWidth(2.5f);
-            borderPaint.setColor(0xFF10B981);
+            borderPaint.setStrokeWidth(2.2f);
+            handlePaint.setStyle(Paint.Style.FILL);
+            handlePaint.setColor(0xFF64748B);
 
-            titlePaint.setColor(0xFF34D399);
             titlePaint.setTextSize(15f);
             titlePaint.setFakeBoldText(true);
-            titlePaint.setTextAlign(Paint.Align.LEFT);
 
-            subPaint.setColor(0xFFCBD5E1);
-            subPaint.setTextSize(11.5f);
-            subPaint.setTextAlign(Paint.Align.LEFT);
+            subPaint.setColor(0xFF94A3B8);
+            subPaint.setTextSize(11f);
 
             barBgPaint.setStyle(Paint.Style.FILL);
             barBgPaint.setColor(0xFF1E293B);
@@ -866,18 +967,20 @@ public final class RemoteControlView extends LinearLayout {
             stopBgPaint.setStyle(Paint.Style.FILL);
             stopBgPaint.setColor(0xFFDC2626);
             stopTxtPaint.setColor(0xFFFFFFFF);
-            stopTxtPaint.setTextSize(13.5f);
+            stopTxtPaint.setTextSize(13f);
             stopTxtPaint.setFakeBoldText(true);
             stopTxtPaint.setTextAlign(Paint.Align.CENTER);
         }
 
         void setMicActive(boolean active, String appName) {
-            this.appLabel = (appName != null && appName.length() > 0) ? (appName + " 麦克风") : "电脑麦克风";
+            this.micActive = active;
+            this.appLabel = (appName != null && appName.length() > 0) ? appName : "语音转文字";
             if (!active) this.audioLevel = 0;
             invalidate();
         }
 
         void setLevel(int level) {
+            if (!micActive) return;
             int clamped = level < 0 ? 0 : (level > 100 ? 100 : level);
             this.audioLevel = (this.audioLevel + clamped * 2) / 3;
             invalidate();
@@ -889,26 +992,46 @@ public final class RemoteControlView extends LinearLayout {
             int h = getHeight();
             if (w <= 0 || h <= 0) return;
 
-            panelRect.set(3f, 3f, w - 3f, h - 3f);
-            canvas.drawRoundRect(panelRect, 14f, 14f, bgPaint);
-            canvas.drawRoundRect(panelRect, 14f, 14f, borderPaint);
+            panelRect.set(3f, 2f, w - 3f, h - 3f);
+            bgPaint.setColor(micActive ? 0xF0062C22 : 0xE00F1E2E);
+            borderPaint.setColor(micActive ? 0xFF10B981 : 0xFF334155);
+            canvas.drawRoundRect(panelRect, 12f, 12f, bgPaint);
+            canvas.drawRoundRect(panelRect, 12f, 12f, borderPaint);
 
-            float stopW = Math.min(64f, w * 0.28f);
-            float stopH = Math.min(36f, h * 0.42f);
+            // Top drag handle bar for height resizing
+            float hw = 38f;
+            handleRect.set((w - hw) * 0.5f, 7f, (w + hw) * 0.5f, 11f);
+            handlePaint.setColor(draggingResize ? 0xFF38BDF8 : 0xFF64748B);
+            canvas.drawRoundRect(handleRect, 2f, 2f, handlePaint);
+
+            if (!micActive) {
+                titlePaint.setTextAlign(Paint.Align.CENTER);
+                titlePaint.setColor(0xFF34D399);
+                subPaint.setTextAlign(Paint.Align.CENTER);
+                float cy = (h + 10f) * 0.5f;
+                canvas.drawText("语音控制 · 点击说话", w * 0.5f, cy - 2f, titlePaint);
+                canvas.drawText("拖动顶边可调高度", w * 0.5f, cy + 16f, subPaint);
+                return;
+            }
+
+            float stopW = Math.min(58f, w * 0.27f);
+            float stopH = Math.min(34f, Math.max(26f, h * 0.36f));
             float stopLeft = w - stopW - 10f;
-            float stopTop = (h - stopH) * 0.5f;
+            float stopTop = 16f + (h - 20f - stopH) * 0.5f;
             stopBtnRect.set(stopLeft, stopTop, stopLeft + stopW, stopTop + stopH);
 
-            float textLeft = 14f;
-            canvas.drawText("● " + appLabel, textLeft, h * 0.34f, titlePaint);
-            canvas.drawText("请说话 · 实时传输中", textLeft, h * 0.56f, subPaint);
+            float textLeft = 12f;
+            titlePaint.setTextAlign(Paint.Align.LEFT);
+            titlePaint.setColor(0xFF34D399);
+            subPaint.setTextAlign(Paint.Align.LEFT);
+            canvas.drawText("● " + appLabel, textLeft, 16f + (h - 16f) * 0.28f, titlePaint);
+            canvas.drawText("正在收音 · 请说话", textLeft, 16f + (h - 16f) * 0.54f, subPaint);
 
-            // 10-bar live audio equalizer meter
             float meterLeft = textLeft;
-            float meterRight = stopLeft - 10f;
-            float meterTop = h * 0.68f;
-            float meterBottom = h - 12f;
-            if (meterRight > meterLeft + 30f && meterBottom > meterTop + 6f) {
+            float meterRight = stopLeft - 8f;
+            float meterTop = 16f + (h - 16f) * 0.68f;
+            float meterBottom = h - 10f;
+            if (meterRight > meterLeft + 24f && meterBottom > meterTop + 5f) {
                 int bars = 10;
                 float gap = 3f;
                 float bw = (meterRight - meterLeft - gap * (bars - 1)) / bars;
@@ -926,21 +1049,50 @@ public final class RemoteControlView extends LinearLayout {
                 }
             }
 
-            // Red Stop button on right
-            canvas.drawRoundRect(stopBtnRect, 10f, 10f, stopBgPaint);
-            canvas.drawText("停止", stopBtnRect.centerX(), stopBtnRect.centerY() + 5f, stopTxtPaint);
+            canvas.drawRoundRect(stopBtnRect, 9f, 9f, stopBgPaint);
+            canvas.drawText("停止", stopBtnRect.centerX(), stopBtnRect.centerY() + 4.5f, stopTxtPaint);
         }
 
         @Override
         public boolean onTouchEvent(MotionEvent ev) {
-            if (ev.getAction() == MotionEvent.ACTION_UP) {
-                float x = ev.getX();
-                float y = ev.getY();
-                if (x >= stopBtnRect.left - 10f && x <= stopBtnRect.right + 10f &&
-                    y >= stopBtnRect.top - 10f && y <= stopBtnRect.bottom + 10f) {
-                    vibrateMs(VIBE_MS[vibeLevel]);
-                    hub.sendMicStreamReq(false);
+            int act = ev.getAction() & MotionEvent.ACTION_MASK;
+            if (act == MotionEvent.ACTION_DOWN) {
+                if (ev.getY() <= 22f) {
+                    draggingResize = true;
+                    dragStartRawY = ev.getRawY();
+                    dragStartHeight = getHeight();
+                    invalidate();
+                } else {
+                    draggingResize = false;
                 }
+                return true;
+            } else if (act == MotionEvent.ACTION_MOVE) {
+                if (draggingResize) {
+                    int delta = Math.round(dragStartRawY - ev.getRawY());
+                    applyVoiceZoneHeight(dragStartHeight + delta);
+                }
+                return true;
+            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                if (draggingResize) {
+                    draggingResize = false;
+                    invalidate();
+                    return true;
+                }
+                if (act == MotionEvent.ACTION_UP) {
+                    if (!hub.isConnected()) {
+                        Toast.makeText(ctx, "请先连上电脑端 PocketHubInput v1.9.9", Toast.LENGTH_SHORT).show();
+                        return true;
+                    }
+                    vibrateMs(VIBE_MS[vibeLevel]);
+                    if (micActive) {
+                        hub.sendMicStreamReq(false);
+                        controlPad.showActionPopup("停止语音");
+                    } else {
+                        hub.sendMicStreamReq(true);
+                        controlPad.showActionPopup("开启语音");
+                    }
+                }
+                return true;
             }
             return true;
         }
