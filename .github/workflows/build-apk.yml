@@ -1,0 +1,104 @@
+name: Build RetroClock APK (Android 2.3.5 / API 10)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Build Android 2.3.5 (API 10) APK with aapt2 + javac + d8
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS=$(ls -d "$SDK"/build-tools/* | sort -V | tail -n 1)
+          PLATFORM=$(ls -d "$SDK"/platforms/android-* | sort -V | tail -n 1)
+          ANDROID_JAR="$PLATFORM/android.jar"
+
+          echo "Using BUILD_TOOLS=$BUILD_TOOLS"
+          echo "Using ANDROID_JAR=$ANDROID_JAR"
+
+          rm -rf build
+          mkdir -p build/res build/gen build/classes build/dex
+
+          # 1. Compile & link resources for minSdk 10 / targetSdk 10
+          "$BUILD_TOOLS/aapt2" compile --dir app/src/main/res -o build/res.zip
+          "$BUILD_TOOLS/aapt2" link \
+            -I "$ANDROID_JAR" \
+            --manifest app/src/main/AndroidManifest.xml \
+            --min-sdk-version 10 \
+            --target-sdk-version 10 \
+            --java build/gen \
+            -o build/unaligned.apk \
+            build/res.zip
+
+          # 2. Compile pure Java sources
+          find build/gen app/src/main/java -name "*.java" > build/sources.txt
+          javac -source 8 -target 8 -encoding UTF-8 \
+            -bootclasspath "$ANDROID_JAR" \
+            -d build/classes \
+            @build/sources.txt
+
+          # 3. Convert to DEX 035 (Android 2.3.5 Dalvik compatible)
+          CLASS_FILES=$(find build/classes -name "*.class")
+          "$BUILD_TOOLS/d8" --min-api 10 --lib "$ANDROID_JAR" --output build/dex $CLASS_FILES
+
+          # Verify DEX header is 035
+          DEX_VER=$(head -c 7 build/dex/classes.dex | tr '\n' ' ')
+          echo "Generated DEX header: $DEX_VER"
+
+          # 4. Pack classes.dex & zipalign
+          zip -j build/unaligned.apk build/dex/classes.dex
+          "$BUILD_TOOLS/zipalign" -f 4 build/unaligned.apk build/aligned.apk
+
+          # 5. Generate keystore if missing & sign with V1 (SHA1withRSA) for Android 2.3.5
+          if [ ! -f retroclock.jks ]; then
+            keytool -genkeypair -v \
+              -keystore retroclock.jks \
+              -alias retroclock \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass retroclock2026 -keypass retroclock2026 \
+              -dname "CN=RetroClock, OU=Dev, O=RetroClock, L=Local, ST=Local, C=CN"
+          fi
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks retroclock.jks \
+            --ks-pass pass:retroclock2026 \
+            --key-pass pass:retroclock2026 \
+            --ks-key-alias retroclock \
+            --min-sdk-version 10 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled false \
+            --v3-signing-enabled false \
+            --out build/RetroClock_Android2.3_v1.0.apk \
+            build/aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify --verbose --min-sdk-version 10 build/RetroClock_Android2.3_v1.0.apk
+          ls -lh build/RetroClock_Android2.3_v1.0.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RetroClock_Android2.3_v1.0
+          path: build/RetroClock_Android2.3_v1.0.apk
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: "极简翻页钟 v1.0.0 (Android 2.3.5 专用)"
+          files: build/RetroClock_Android2.3_v1.0.apk
