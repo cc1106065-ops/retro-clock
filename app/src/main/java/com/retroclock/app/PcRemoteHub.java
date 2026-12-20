@@ -1,0 +1,570 @@
+package com.retroclock.app;
+
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.DataInputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.Enumeration;
+import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Pure Java 7 / Android 2.3.5 (API 10) implementation of the PocketHubInput v1.9.0 protocol:
+ * - UDP 18921 auto-discovery
+ * - TCP 8099 control channel (mouse, scroll, IME diff, special keys, 0.1s sel_state, lock_state)
+ * - TCP 8100 Sunflower real-time video stream (RGB_565 + cursor X/Y/shape + 1-byte ACK)
+ */
+public final class PcRemoteHub {
+    public static final int TCP_PORT = 8099;
+    public static final int STREAM_PORT = 8100;
+    public static final int UDP_DISCOVERY_PORT = 18921;
+
+    public interface StatusListener {
+        void onRemoteStatusChanged();
+    }
+
+    public interface FrameListener {
+        void onNewFrame(Bitmap bmp, int curX, int curY, int curShape, int fps);
+    }
+
+    private static final class ClientSession {
+        final Socket socket;
+        final String remoteIp;
+        final BufferedWriter writer;
+
+        ClientSession(Socket s, String ip, BufferedWriter w) {
+            this.socket = s;
+            this.remoteIp = ip;
+            this.writer = w;
+        }
+    }
+
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    private final CopyOnWriteArrayList<ClientSession> clients = new CopyOnWriteArrayList<ClientSession>();
+    private final CopyOnWriteArrayList<StatusListener> statusListeners = new CopyOnWriteArrayList<StatusListener>();
+    private final ExecutorService sendExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private ServerSocket ctrlServer;
+    private ServerSocket streamServer;
+    private DatagramSocket udpSocket;
+
+    private final Object moveLock = new Object();
+    private int pendingRelDx = 0;
+    private int pendingRelDy = 0;
+    private boolean hasPendingAbs = false;
+    private float pendingAbsNx = 0.5f;
+    private float pendingAbsNy = 0.5f;
+
+    public volatile boolean pcHasSelection = false;
+    public volatile boolean pcLockEnabled = true;
+    public volatile String pcLockedTitle = "";
+    public volatile boolean streamActive = false;
+    public volatile String streamMode = "240p";
+    public volatile int streamFps = 0;
+
+    private volatile FrameListener frameListener = null;
+
+    public void setFrameListener(FrameListener listener) {
+        this.frameListener = listener;
+    }
+
+    public void addStatusListener(StatusListener listener) {
+        if (listener != null && !statusListeners.contains(listener)) {
+            statusListeners.add(listener);
+        }
+    }
+
+    public void removeStatusListener(StatusListener listener) {
+        statusListeners.remove(listener);
+    }
+
+    public boolean isConnected() {
+        return !clients.isEmpty();
+    }
+
+    public String getConnectedPcIp() {
+        if (clients.isEmpty()) return "";
+        return clients.get(0).remoteIp;
+    }
+
+    private void notifyStatus() {
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                for (int i = 0; i < statusListeners.size(); i++) {
+                    try {
+                        statusListeners.get(i).onRemoteStatusChanged();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    public static String getLocalIpAddress() {
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            String fallback = null;
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                NetworkInterface intf = interfaces.nextElement();
+                String lname = intf.getName() == null ? "" : intf.getName().toLowerCase(Locale.US);
+                if (lname.startsWith("lo") || lname.startsWith("tun") || lname.startsWith("ppp") || lname.startsWith("wg")) {
+                    continue;
+                }
+                Enumeration<InetAddress> addrs = intf.getInetAddresses();
+                while (addrs != null && addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
+                        String ip = addr.getHostAddress();
+                        if (ip == null || ip.startsWith("172.19.")) continue;
+                        if (lname.startsWith("wlan") || ip.startsWith("192.168.")) return ip;
+                        if (fallback == null) fallback = ip;
+                    }
+                }
+            }
+            return fallback != null ? fallback : "127.0.0.1";
+        } catch (Throwable t) {
+            return "127.0.0.1";
+        }
+    }
+
+    public void start() {
+        if (!running.compareAndSet(false, true)) return;
+
+        Thread ctrlThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                runControlServer();
+            }
+        }, "RetroRemote-TCP");
+        ctrlThread.setDaemon(true);
+        ctrlThread.start();
+
+        Thread udpThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                runUdpDiscovery();
+            }
+        }, "RetroRemote-UDP");
+        udpThread.setDaemon(true);
+        udpThread.start();
+
+        Thread hbThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                runHeartbeatLoop();
+            }
+        }, "RetroRemote-HB");
+        hbThread.setDaemon(true);
+        hbThread.start();
+
+        Thread moveThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                runMouseFlushLoop();
+            }
+        }, "RetroRemote-Mouse");
+        moveThread.setDaemon(true);
+        moveThread.start();
+
+        Thread streamThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                runStreamServer();
+            }
+        }, "RetroRemote-Stream");
+        streamThread.setDaemon(true);
+        streamThread.start();
+    }
+
+    public void stop() {
+        if (!running.compareAndSet(true, false)) return;
+        streamActive = false;
+        try { if (ctrlServer != null) ctrlServer.close(); } catch (Throwable ignored) {}
+        try { if (streamServer != null) streamServer.close(); } catch (Throwable ignored) {}
+        try { if (udpSocket != null) udpSocket.close(); } catch (Throwable ignored) {}
+        for (int i = 0; i < clients.size(); i++) {
+            try { clients.get(i).socket.close(); } catch (Throwable ignored) {}
+        }
+        clients.clear();
+    }
+
+    private void runControlServer() {
+        try {
+            ServerSocket ss = new ServerSocket();
+            ss.setReuseAddress(true);
+            ss.bind(new InetSocketAddress(TCP_PORT));
+            ctrlServer = ss;
+            while (running.get()) {
+                Socket sock = null;
+                try {
+                    sock = ss.accept();
+                } catch (Throwable t) {
+                    break;
+                }
+                if (sock != null) {
+                    handleNewControlClient(sock);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void handleNewControlClient(final Socket sock) {
+        try {
+            sock.setTcpNoDelay(true);
+            sock.setSoTimeout(15000);
+            String ip = sock.getInetAddress() != null ? sock.getInetAddress().getHostAddress() : "PC";
+            BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(sock.getOutputStream(), "UTF-8"));
+            final ClientSession session = new ClientSession(sock, ip, writer);
+            clients.add(session);
+            notifyStatus();
+
+            JSONObject hello = new JSONObject();
+            hello.put("type", "hello");
+            hello.put("device", Build.MODEL != null ? Build.MODEL : "Android2.3");
+            hello.put("port", TCP_PORT);
+            sendLineToSession(session, hello.toString());
+
+            if (streamActive) {
+                sendStreamCmd(true, streamMode);
+            }
+
+            Thread readerThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        BufferedReader reader = new BufferedReader(new InputStreamReader(sock.getInputStream(), "UTF-8"));
+                        while (running.get() && !sock.isClosed()) {
+                            String line = reader.readLine();
+                            if (line == null) break;
+                            if (line.indexOf("\"ping\"") >= 0) {
+                                sendLineToSession(session, "{\"type\":\"pong\"}");
+                            } else if (line.indexOf("\"sel_state\"") >= 0) {
+                                try {
+                                    JSONObject obj = new JSONObject(line);
+                                    pcHasSelection = obj.optBoolean("has_sel", false);
+                                    notifyStatus();
+                                } catch (Throwable ignored) {}
+                            } else if (line.indexOf("\"lock_state\"") >= 0) {
+                                try {
+                                    JSONObject obj = new JSONObject(line);
+                                    pcLockEnabled = obj.optBoolean("enabled", true);
+                                    pcLockedTitle = obj.optString("title", "");
+                                    notifyStatus();
+                                } catch (Throwable ignored) {}
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (clients.remove(session)) {
+                            try { sock.close(); } catch (Throwable ignored) {}
+                            if (clients.isEmpty()) {
+                                pcHasSelection = false;
+                            }
+                            notifyStatus();
+                        }
+                    }
+                }
+            }, "RetroRemote-Read-" + ip);
+            readerThread.setDaemon(true);
+            readerThread.start();
+        } catch (Throwable t) {
+            try { sock.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void runUdpDiscovery() {
+        try {
+            DatagramSocket ds = new DatagramSocket(null);
+            ds.setReuseAddress(true);
+            ds.bind(new InetSocketAddress(UDP_DISCOVERY_PORT));
+            udpSocket = ds;
+            byte[] buf = new byte[256];
+            while (running.get()) {
+                DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                try {
+                    ds.receive(pkt);
+                    String msg = new String(pkt.getData(), 0, pkt.getLength(), "UTF-8").trim();
+                    if ("POCKETHUB_INPUT_DISCOVER".equals(msg)) {
+                        String ip = getLocalIpAddress();
+                        if (!"127.0.0.1".equals(ip)) {
+                            byte[] resp = ("POCKETHUB_INPUT_HOST|" + ip + "|" + TCP_PORT).getBytes("UTF-8");
+                            DatagramPacket out = new DatagramPacket(resp, resp.length, pkt.getAddress(), pkt.getPort());
+                            ds.send(out);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void runHeartbeatLoop() {
+        while (running.get()) {
+            try { Thread.sleep(3000L); } catch (Throwable ignored) {}
+            if (!running.get()) break;
+            if (!clients.isEmpty()) {
+                broadcastLine("{\"type\":\"ping\"}");
+            }
+        }
+    }
+
+    private void runMouseFlushLoop() {
+        while (running.get()) {
+            try { Thread.sleep(20L); } catch (Throwable ignored) {}
+            if (!running.get()) break;
+            flushPendingMouseMove();
+        }
+    }
+
+    public void flushPendingMouseMove() {
+        if (clients.isEmpty()) return;
+        int dx = 0;
+        int dy = 0;
+        boolean sendAbs = false;
+        float nx = 0.5f;
+        float ny = 0.5f;
+        synchronized (moveLock) {
+            if (hasPendingAbs) {
+                sendAbs = true;
+                nx = pendingAbsNx;
+                ny = pendingAbsNy;
+                hasPendingAbs = false;
+                pendingRelDx = 0;
+                pendingRelDy = 0;
+            } else if (pendingRelDx != 0 || pendingRelDy != 0) {
+                dx = pendingRelDx;
+                dy = pendingRelDy;
+                pendingRelDx = 0;
+                pendingRelDy = 0;
+            }
+        }
+        if (sendAbs) {
+            broadcastLine(String.format(Locale.US, "{\"type\":\"mouse_move\",\"mode\":\"abs\",\"nx\":%.4f,\"ny\":%.4f}", nx, ny));
+        } else if (dx != 0 || dy != 0) {
+            broadcastLine("{\"type\":\"mouse_move\",\"mode\":\"rel\",\"dx\":" + dx + ",\"dy\":" + dy + "}");
+        }
+    }
+
+    private void sendLineToSession(final ClientSession session, final String line) {
+        sendExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    session.writer.write(line);
+                    session.writer.write("\n");
+                    session.writer.flush();
+                } catch (Throwable t) {
+                    if (clients.remove(session)) {
+                        try { session.socket.close(); } catch (Throwable ignored) {}
+                        notifyStatus();
+                    }
+                }
+            }
+        });
+    }
+
+    public void broadcastLine(final String line) {
+        if (clients.isEmpty()) return;
+        sendExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                for (int i = 0; i < clients.size(); i++) {
+                    ClientSession s = clients.get(i);
+                    try {
+                        s.writer.write(line);
+                        s.writer.write("\n");
+                        s.writer.flush();
+                    } catch (Throwable t) {
+                        if (clients.remove(s)) {
+                            try { s.socket.close(); } catch (Throwable ignored) {}
+                            notifyStatus();
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    public void queueMouseMoveRel(int dx, int dy) {
+        synchronized (moveLock) {
+            pendingRelDx += dx;
+            pendingRelDy += dy;
+        }
+    }
+
+    public void queueMouseMoveAbs(float nx, float ny) {
+        if (nx < 0f) nx = 0f;
+        if (nx > 1f) nx = 1f;
+        if (ny < 0f) ny = 0f;
+        if (ny > 1f) ny = 1f;
+        synchronized (moveLock) {
+            hasPendingAbs = true;
+            pendingAbsNx = nx;
+            pendingAbsNy = ny;
+        }
+    }
+
+    public void sendMouseBtn(String btn, String action) {
+        flushPendingMouseMove();
+        broadcastLine("{\"type\":\"mouse_btn\",\"btn\":\"" + btn + "\",\"action\":\"" + action + "\"}");
+    }
+
+    public void sendScroll(int dy, boolean activate) {
+        broadcastLine("{\"type\":\"scroll\",\"dy\":" + dy + ",\"activate\":" + activate + "}");
+    }
+
+    public void sendPadTouch(boolean active) {
+        broadcastLine("{\"type\":\"pad_touch\",\"active\":" + active + "}");
+    }
+
+    public void sendSpecialKey(String code) {
+        broadcastLine("{\"type\":\"key\",\"code\":\"" + code + "\"}");
+    }
+
+    public void sendSysCmd(String cmd) {
+        broadcastLine("{\"type\":\"sys_cmd\",\"cmd\":\"" + cmd + "\"}");
+    }
+
+    public void sendDiff(int del, String ins) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("type", "diff");
+            obj.put("del", del);
+            obj.put("ins", ins == null ? "" : ins);
+            broadcastLine(obj.toString());
+        } catch (Throwable ignored) {}
+    }
+
+    public void sendStreamCmd(boolean active, String mode) {
+        this.streamActive = active;
+        if (mode != null && mode.length() > 0) {
+            this.streamMode = mode;
+        }
+        broadcastLine("{\"type\":\"stream_cmd\",\"active\":" + active + ",\"mode\":\"" + this.streamMode + "\"}");
+    }
+
+    private void runStreamServer() {
+        try {
+            ServerSocket ss = new ServerSocket();
+            ss.setReuseAddress(true);
+            ss.bind(new InetSocketAddress(STREAM_PORT));
+            streamServer = ss;
+            while (running.get()) {
+                Socket sock = null;
+                try {
+                    sock = ss.accept();
+                } catch (Throwable t) {
+                    break;
+                }
+                if (sock != null) {
+                    handleStreamSocket(sock);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void handleStreamSocket(final Socket sock) {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    sock.setTcpNoDelay(true);
+                    sock.setReceiveBufferSize(131072);
+                    sock.setSoTimeout(8000);
+                    DataInputStream dis = new DataInputStream(sock.getInputStream());
+                    OutputStream os = sock.getOutputStream();
+
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inPreferredConfig = Bitmap.Config.RGB_565;
+                    opts.inPurgeable = true;
+                    opts.inInputShareable = true;
+
+                    byte[] payload = new byte[65536];
+                    int frameCount = 0;
+                    long fpsWindowStart = System.currentTimeMillis();
+
+                    while (running.get() && !sock.isClosed()) {
+                        int jpegLen = dis.readInt();
+                        int fw = dis.readUnsignedShort();
+                        int fh = dis.readUnsignedShort();
+                        int encX = dis.readUnsignedShort();
+                        int encY = dis.readUnsignedShort();
+                        if (jpegLen <= 0 || jpegLen > 2 * 1024 * 1024 || fw <= 0 || fh <= 0) {
+                            break;
+                        }
+                        if (payload.length < jpegLen) {
+                            payload = new byte[jpegLen + 8192];
+                        }
+                        dis.readFully(payload, 0, jpegLen);
+                        // Send 1-byte ACK immediately so PC keeps pipeline moving
+                        os.write(1);
+                        os.flush();
+
+                        if (!streamActive) {
+                            continue;
+                        }
+
+                        int curX = encX & 0x3FFF;
+                        int curY = encY & 0x3FFF;
+                        int shape = ((encX >> 14) & 3) | (((encY >> 14) & 3) << 2);
+
+                        Bitmap bmp = null;
+                        try {
+                            bmp = BitmapFactory.decodeByteArray(payload, 0, jpegLen, opts);
+                        } catch (OutOfMemoryError oom) {
+                            System.gc();
+                        }
+
+                        if (bmp != null) {
+                            frameCount++;
+                            long now = System.currentTimeMillis();
+                            if (now - fpsWindowStart >= 1000L) {
+                                streamFps = (int) (frameCount * 1000L / Math.max(1L, now - fpsWindowStart));
+                                frameCount = 0;
+                                fpsWindowStart = now;
+                            }
+                            FrameListener fl = frameListener;
+                            if (fl != null) {
+                                fl.onNewFrame(bmp, curX, curY, shape, streamFps);
+                            } else {
+                                bmp.recycle();
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    streamFps = 0;
+                    try { sock.close(); } catch (Throwable ignored) {}
+                }
+            }
+        }, "RetroRemote-StreamIn");
+        t.setDaemon(true);
+        t.start();
+    }
+}
