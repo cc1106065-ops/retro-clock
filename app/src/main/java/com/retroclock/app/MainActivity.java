@@ -991,30 +991,44 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
 
         @Override
         protected void dispatchDraw(Canvas canvas) {
-            if (inverted180) {
-                canvas.save();
-                canvas.rotate(180f, getWidth() * 0.5f, getHeight() * 0.5f);
-                super.dispatchDraw(canvas);
-                canvas.restore();
-            } else {
-                super.dispatchDraw(canvas);
-            }
+            try {
+                if (inverted180) {
+                    int sc = canvas.save();
+                    canvas.rotate(180f, getWidth() * 0.5f, getHeight() * 0.5f);
+                    try {
+                        super.dispatchDraw(canvas);
+                    } finally {
+                        canvas.restoreToCount(sc);
+                    }
+                } else {
+                    super.dispatchDraw(canvas);
+                }
+            } catch (Throwable ignored) {}
         }
 
         @Override
         public boolean dispatchTouchEvent(MotionEvent ev) {
-            if (inverted180 && ev != null) {
-                int w = getWidth();
-                int h = getHeight();
-                if (w > 0 && h > 0) {
-                    MotionEvent copy = MotionEvent.obtain(ev);
-                    copy.setLocation(w - ev.getX(), h - ev.getY());
-                    boolean handled = super.dispatchTouchEvent(copy);
-                    copy.recycle();
-                    return handled;
+            try {
+                if (inverted180 && ev != null) {
+                    int w = getWidth();
+                    int h = getHeight();
+                    if (w > 0 && h > 0) {
+                        MotionEvent copy = null;
+                        try {
+                            copy = MotionEvent.obtain(ev);
+                            copy.setLocation(w - ev.getX(), h - ev.getY());
+                            return super.dispatchTouchEvent(copy);
+                        } finally {
+                            if (copy != null) {
+                                try { copy.recycle(); } catch (Throwable ignored) {}
+                            }
+                        }
+                    }
                 }
+                return super.dispatchTouchEvent(ev);
+            } catch (Throwable ignored) {
+                return false;
             }
-            return super.dispatchTouchEvent(ev);
         }
     }
 }

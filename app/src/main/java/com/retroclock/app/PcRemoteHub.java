@@ -624,25 +624,27 @@ public final class PcRemoteHub {
     }
 
     public void broadcastLine(final String line) {
-        if (clients.isEmpty()) return;
-        sendExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                for (int i = 0; i < clients.size(); i++) {
-                    ClientSession s = clients.get(i);
-                    try {
-                        s.writer.write(line);
-                        s.writer.write("\n");
-                        s.writer.flush();
-                    } catch (Throwable t) {
-                        if (clients.remove(s)) {
-                            try { s.socket.close(); } catch (Throwable ignored) {}
-                            notifyStatus();
+        if (clients.isEmpty() || !running.get()) return;
+        try {
+            sendExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    for (ClientSession s : clients) {
+                        if (s == null) continue;
+                        try {
+                            s.writer.write(line);
+                            s.writer.write("\n");
+                            s.writer.flush();
+                        } catch (Throwable t) {
+                            if (clients.remove(s)) {
+                                try { s.socket.close(); } catch (Throwable ignored) {}
+                                notifyStatus();
+                            }
                         }
                     }
                 }
-            }
-        });
+            });
+        } catch (Throwable ignored) {}
     }
 
     public void queueMouseMoveRel(int dx, int dy) {
@@ -790,12 +792,12 @@ public final class PcRemoteHub {
                 int read = ar.read(sBuf, 0, sBuf.length);
                 if (read <= 0) continue;
                 long sumSq = 0L;
-                float g = micGain;
+                int gainQ8 = Math.round(micGain * 256f);
+                if (gainQ8 < 64) gainQ8 = 64;
                 for (int i = 0; i < read; i++) {
-                    float sample = sBuf[i] * g;
-                    if (sample > 26000f) sample = 26000f + (sample - 26000f) * 0.25f;
-                    else if (sample < -26000f) sample = -26000f + (sample + 26000f) * 0.25f;
-                    int v = (int) sample;
+                    int v = (sBuf[i] * gainQ8) >> 8;
+                    if (v > 26000) v = 26000 + ((v - 26000) >> 2);
+                    else if (v < -26000) v = -26000 + ((v + 26000) >> 2);
                     if (v > 32767) v = 32767;
                     else if (v < -32768) v = -32768;
                     bBuf[i * 2] = (byte) (v & 0xFF);

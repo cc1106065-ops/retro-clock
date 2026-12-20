@@ -61,7 +61,10 @@ public final class FullTouchpadView extends View {
     private String doubleTapAction = "MOUSE_DBL";
     private String longPressAction = "MOUSE_RIGHT";
     private float pointerSpeed = 2.0f;
+    private String speedHintText = "滑动移动电脑指针 · 速度 2.0x";
+    private String legendText = "单:左键 双:双击 长:右键";
     private boolean shakeEnabled = true;
+    private long lastMoveDrawMs = 0L;
 
     // Touch tracking
     private float downX = 0f;
@@ -172,6 +175,11 @@ public final class FullTouchpadView extends View {
         this.doubleTapAction = (doubleAct != null && doubleAct.length() > 0) ? doubleAct : "MOUSE_DBL";
         this.longPressAction = (longAct != null && longAct.length() > 0) ? longAct : "MOUSE_RIGHT";
         this.pointerSpeed = speed > 0.4f ? speed : 2.0f;
+        int sp10 = Math.round(this.pointerSpeed * 10f);
+        this.speedHintText = "滑动移动电脑指针 · 速度 " + (sp10 / 10) + "." + (sp10 % 10) + "x";
+        this.legendText = "单:" + shortLabelForAction(this.singleTapAction)
+                + " 双:" + shortLabelForAction(this.doubleTapAction)
+                + " 长:" + shortLabelForAction(this.longPressAction);
         this.shakeEnabled = shakeOn;
         invalidate();
     }
@@ -240,12 +248,9 @@ public final class FullTouchpadView extends View {
 
             canvas.drawRect(0, 0, w, h, bgPaint);
 
-            // Subtle dot grid across touchpad area
-            for (int gx = 20; gx < w - 12; gx += 28) {
-                for (int gy = 72; gy < h - 18; gy += 28) {
-                    canvas.drawCircle(gx, gy, 1.4f, gridPaint);
-                }
-            }
+            // Lightweight crosshair guide lines (zero loop allocations for Android 2.3.5 Dalvik stability)
+            canvas.drawLine(14f, h * 0.52f, w - 14f, h * 0.52f, gridPaint);
+            canvas.drawLine(w * 0.5f, 64f, w * 0.5f, h - 16f, gridPaint);
 
             // Outer touchpad frame
             outerBox.set(3f, 3f, w - 3f, h - 3f);
@@ -270,15 +275,11 @@ public final class FullTouchpadView extends View {
             canvas.drawRoundRect(settingsBtnRect, 10f, 10f, btnBorderPaint);
             canvas.drawText("设置", settingsBtnRect.centerX(), settingsBtnRect.centerY() + 4.5f, btnTextPaint);
 
-            // Top-left gesture legend
+            // Top-left gesture legend (pre-formatted string, zero allocation in onDraw)
             hintPaint.setColor(0xFFCBD5E1);
             canvas.drawText("全屏触摸板", 12f, 22f, hintPaint);
             hintPaint.setColor(0xFF94A3B8);
-            canvas.drawText(
-                    "单:" + shortLabelForAction(singleTapAction)
-                            + " 双:" + shortLabelForAction(doubleTapAction)
-                            + " 长:" + shortLabelForAction(longPressAction),
-                    12f, 39f, hintPaint);
+            canvas.drawText(legendText, 12f, 39f, hintPaint);
 
             // Center watermark PC screen mouse pointer icon
             float cx = w * 0.5f;
@@ -288,7 +289,7 @@ public final class FullTouchpadView extends View {
             canvas.drawPath(watermarkPath, watermarkStrokePaint);
 
             titlePaint.setColor(0x8838BDF8);
-            canvas.drawText("滑动移动电脑指针 · 速度 " + String.format("%.1fx", pointerSpeed), cx, cy + 44f, titlePaint);
+            canvas.drawText(speedHintText, cx, cy + 44f, titlePaint);
             if (shakeEnabled) {
                 titlePaint.setColor(0x6694A3B8);
                 canvas.drawText("使劲甩动或点右上「返回」切回按键", cx, cy + 64f, titlePaint);
@@ -365,7 +366,11 @@ public final class FullTouchpadView extends View {
                     hub.queueMouseMoveRel(mx, my);
                 }
             }
-            invalidate();
+            long nowMs = SystemClock.uptimeMillis();
+            if (nowMs - lastMoveDrawMs >= 45L) {
+                lastMoveDrawMs = nowMs;
+                invalidate();
+            }
             return true;
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             if (hitBackBtn) {
