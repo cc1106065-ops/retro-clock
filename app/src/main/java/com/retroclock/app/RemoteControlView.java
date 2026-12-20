@@ -37,7 +37,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.2.6";
+    private static final String APP_VER_NAME = "v3.2.7";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -1699,6 +1699,9 @@ public final class RemoteControlView extends LinearLayout {
         private final int[] waveIntHist = new int[WAVE_BARS];
 
         private boolean draggingResize = false;
+        private boolean hitGainBadge = false;
+        private boolean startedOnThisDown = false;
+        private long voiceDownMs = 0L;
         private float dragStartRawY = 0f;
         private int dragStartHeight = 96;
 
@@ -1751,10 +1754,10 @@ public final class RemoteControlView extends LinearLayout {
         boolean toggleVoiceCtrlWin() {
             if (voiceDictating) {
                 voiceDictating = false;
-                hub.sendSpecialKey("VOICE_CTRL_WIN_STOP");
+                hub.sendSpecialKey("VOICE_RCTRL_UP");
             } else {
                 voiceDictating = true;
-                hub.sendSpecialKey("VOICE_CTRL_WIN_START");
+                hub.sendSpecialKey("VOICE_RCTRL_DOWN");
             }
             invalidate();
             return voiceDictating;
@@ -1920,13 +1923,38 @@ public final class RemoteControlView extends LinearLayout {
         public boolean onTouchEvent(MotionEvent ev) {
             int act = ev.getAction() & MotionEvent.ACTION_MASK;
             if (act == MotionEvent.ACTION_DOWN) {
+                hitGainBadge = gainBadgeRect.contains(ev.getX(), ev.getY());
+                if (hitGainBadge) {
+                    draggingResize = false;
+                    startedOnThisDown = false;
+                    return true;
+                }
                 if (!voiceZoneLocked && ev.getY() <= 28f && ev.getX() < gainBadgeRect.left - 4f) {
                     draggingResize = true;
+                    startedOnThisDown = false;
                     dragStartRawY = ev.getRawY();
                     dragStartHeight = getHeight();
                     invalidate();
+                    return true;
+                }
+                draggingResize = false;
+                if (!hub.isConnected()) {
+                    Toast.makeText(ctx, "请先连上电脑端 PocketHubInput", Toast.LENGTH_SHORT).show();
+                    startedOnThisDown = false;
+                    return true;
+                }
+                voiceDownMs = SystemClock.uptimeMillis();
+                if (!voiceDictating) {
+                    // Instant press-down: hold Right Ctrl immediately (0ms delay for both hold-to-talk and tap-to-lock!)
+                    voiceDictating = true;
+                    startedOnThisDown = true;
+                    vibrateMs(VIBE_MS[vibeLevel]);
+                    hub.sendSpecialKey("VOICE_RCTRL_DOWN");
+                    controlPad.showActionPopup("按住 右Ctrl · 说话中");
+                    invalidate();
                 } else {
-                    draggingResize = false;
+                    // Already locked ON from a previous tap: release on UP
+                    startedOnThisDown = false;
                 }
                 return true;
             } else if (act == MotionEvent.ACTION_MOVE) {
@@ -1943,19 +1971,35 @@ public final class RemoteControlView extends LinearLayout {
                     invalidate();
                     return true;
                 }
-                if (act == MotionEvent.ACTION_UP) {
-                    if (gainBadgeRect.contains(ev.getX(), ev.getY())) {
+                if (hitGainBadge) {
+                    hitGainBadge = false;
+                    if (act == MotionEvent.ACTION_UP) {
                         vibrateAction(false);
                         showMicGainPicker(false);
-                        return true;
                     }
-                    if (!hub.isConnected()) {
-                        Toast.makeText(ctx, "请先连上电脑端 PocketHubInput", Toast.LENGTH_SHORT).show();
-                        return true;
+                    return true;
+                }
+                if (startedOnThisDown) {
+                    long heldMs = SystemClock.uptimeMillis() - voiceDownMs;
+                    startedOnThisDown = false;
+                    if (heldMs >= 280L || act == MotionEvent.ACTION_CANCEL) {
+                        // Long-press hold-to-talk released -> release Right Ctrl immediately!
+                        voiceDictating = false;
+                        vibrateMs(VIBE_MS[vibeLevel]);
+                        hub.sendSpecialKey("VOICE_RCTRL_UP");
+                        controlPad.showActionPopup("已松开 右Ctrl");
+                    } else {
+                        // Short tap (<280ms) -> keep Right Ctrl HELD DOWN continuously until tapped again!
+                        controlPad.showActionPopup("已锁定按住 右Ctrl (再点松开)");
                     }
+                    invalidate();
+                } else if (voiceDictating && act == MotionEvent.ACTION_UP) {
+                    // Second tap while locked ON -> release Right Ctrl!
+                    voiceDictating = false;
                     vibrateMs(VIBE_MS[vibeLevel]);
-                    boolean nowDict = toggleVoiceCtrlWin();
-                    controlPad.showActionPopup(nowDict ? "开始语音 (Ctrl+Win)" : "停止语音 (Ctrl+Win)");
+                    hub.sendSpecialKey("VOICE_RCTRL_UP");
+                    controlPad.showActionPopup("已松开 右Ctrl");
+                    invalidate();
                 }
                 return true;
             }
