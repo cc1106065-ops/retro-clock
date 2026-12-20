@@ -55,6 +55,11 @@ public final class PcRemoteHub {
         void onNewFrame(Bitmap bmp, int curX, int curY, int curShape, int fps);
     }
 
+    public interface ToolboxListener {
+        void onPcStats(int cpuPct, int ramPct);
+        void onClipPushed(String text);
+    }
+
     private static final class ClientSession {
         final Socket socket;
         final String remoteIp;
@@ -95,6 +100,9 @@ public final class PcRemoteHub {
 
     private volatile FrameListener frameListener = null;
     private volatile ProfileListener profileListener = null;
+    private volatile ToolboxListener toolboxListener = null;
+
+    public void setToolboxListener(ToolboxListener listener) { this.toolboxListener = listener; }
 
     public PcRemoteHub(Context ctx) {
         this.appContext = ctx != null ? ctx.getApplicationContext() : null;
@@ -310,7 +318,7 @@ public final class PcRemoteHub {
             hello.put("device", Build.MODEL != null ? Build.MODEL : "Android2.3");
             hello.put("port", TCP_PORT);
             hello.put("legacy_ota", true);
-            hello.put("verCode", 4);
+            hello.put("verCode", 5);
             hello.put("httpPort", LanStatusServer.HTTP_PORT);
             sendLineToSession(session, hello.toString());
 
@@ -343,6 +351,31 @@ public final class PcRemoteHub {
                                     pcLockEnabled = obj.optBoolean("enabled", true);
                                     pcLockedTitle = obj.optString("title", "");
                                     notifyStatus();
+                                } catch (Throwable ignored) {}
+                            } else if (line.indexOf("\"pc_stats\"") >= 0) {
+                                try {
+                                    JSONObject obj = new JSONObject(line);
+                                    final int cpu = obj.optInt("cpu", 0);
+                                    final int ram = obj.optInt("ram", 0);
+                                    final ToolboxListener tl = toolboxListener;
+                                    if (tl != null) {
+                                        mainHandler.post(new Runnable() {
+                                            @Override
+                                            public void run() { tl.onPcStats(cpu, ram); }
+                                        });
+                                    }
+                                } catch (Throwable ignored) {}
+                            } else if (line.indexOf("\"clip_push\"") >= 0) {
+                                try {
+                                    JSONObject obj = new JSONObject(line);
+                                    final String txt = obj.optString("text", "");
+                                    final ToolboxListener tl = toolboxListener;
+                                    if (tl != null && txt.length() > 0) {
+                                        mainHandler.post(new Runnable() {
+                                            @Override
+                                            public void run() { tl.onClipPushed(txt); }
+                                        });
+                                    }
                                 } catch (Throwable ignored) {}
                             } else if (line.indexOf("\"profile_data\"") >= 0) {
                                 try {
@@ -541,6 +574,15 @@ public final class PcRemoteHub {
 
     public void requestProfileSync() {
         broadcastLine("{\"type\":\"profile_pull\",\"since\":0}");
+    }
+
+    public void sendPasteText(String text) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("type", "paste_text");
+            obj.put("text", text == null ? "" : text);
+            broadcastLine(obj.toString());
+        } catch (Throwable ignored) {}
     }
 
     public void sendDiff(int del, String ins) {

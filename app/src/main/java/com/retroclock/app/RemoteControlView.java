@@ -1,6 +1,9 @@
 package com.retroclock.app;
 
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
+import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
@@ -21,20 +24,44 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
-import java.util.ArrayList;
-import java.util.List;
-
 /**
- * Exact 极速远控 layout replica for Android 2.3.5 (320x480):
- * - Top status + live 0.1s gesture hints: 单:复制/回车 · 双:粘贴 · 长:解除
- * - Main split:
- *     Left column: 3 big buttons (default: 复制 / 截屏 / 全选; auto-synced from PC profile_data!)
- *     Right big area: Control Pad (scroll wheel / cursor toggle, tap = SMART_COPY_ENTER, double-tap = PASTE, long-press = clear lock, slide = scroll/move + window focus!)
- * - Bottom slim IME input bar + Enter
+ * Exact 极速远控 layout replica for Android 2.3.5 (v2.3.0):
+ * - Right Control Pad: Single = SMART_COPY_ENTER (无选回车 / 有选复制), Double = PASTE, Long = SCREENSHOT_WINDOW (截窗)
+ *   Tap gesture bar to customize Single / Double / Long press!
+ * - Left 3 Big Buttons: Default [1: 退格删除, 2: 复制, 3: 全选]
+ *   Long-press ANY button to open command selector dialog & save permanently!
  */
 public final class RemoteControlView extends LinearLayout {
+    private static final String PREFS_NAME = "retro_remote_prefs";
+
+    private static final String[] CMD_CODES = {
+            "BACKSPACE", "DELETE", "SMART_COPY_ENTER", "COPY", "PASTE",
+            "SELECT_ALL", "ENTER", "SCREENSHOT_WINDOW", "SCREENSHOT_FULL", "SNIP_TOOL",
+            "UNDO", "REDO", "ESC", "ALT_TAB", "CLOSE_TAB",
+            "REFRESH", "SHOW_DESKTOP", "LOCK_PC", "CLEAR_LOCK",
+            "MEDIA_PLAY_PAUSE", "MEDIA_NEXT", "VOL_UP", "VOL_DOWN", "VOL_MUTE", "BOSS_KEY"
+    };
+
+    private static final String[] CMD_LABELS = {
+            "退格/删除 (Backspace)", "向后删除 (Delete)", "智能复/回车 (有选复制/无选回车)",
+            "复制 (Ctrl+C)", "粘贴 (Ctrl+V)", "全选 (Ctrl+A)", "回车 (Enter)",
+            "截窗 (截取当前窗口)", "全屏截图", "框选截图 (Win+Shift+S)",
+            "撤销 (Ctrl+Z)", "重做 (Ctrl+Y)", "取消 (Esc)", "切换窗口 (Alt+Tab)",
+            "关闭标签页 (Ctrl+W)", "刷新 (F5)", "显示桌面 (Win+D)", "电脑锁屏", "解除窗口锁定",
+            "播放/暂停", "下一首", "音量 +", "音量 -", "一键静音", "老板键 (静音+桌面)"
+    };
+
+    private static final String[] CMD_SHORTS = {
+            "删除", "Del", "复/回", "复制", "粘贴",
+            "全选", "回车", "截窗", "全屏截", "框选截",
+            "撤回", "重做", "ESC", "切窗", "关页",
+            "刷新", "桌面", "锁屏", "解除",
+            "播/停", "下首", "音+", "音-", "静音", "老板"
+    };
+
     private final PcRemoteHub hub;
     private final Context ctx;
+    private final SharedPreferences prefs;
     private final EditText imeInput;
     private final TextView lblStatusLine;
     private final TextView lblGestureLine;
@@ -44,20 +71,32 @@ public final class RemoteControlView extends LinearLayout {
 
     private String lastSyncedText = "";
     private boolean suppressWatcher = false;
-    private boolean scrollPadMode = true; // true = vertical scroll + focus (like 极速远控), false = mouse cursor pad
+    private boolean scrollPadMode = true;
 
-    private String singleTapCode = "SMART_COPY_ENTER";
-    private String doubleTapCode = "PASTE";
+    private final String[] leftCodes = new String[3];
+    private String singleTapCode;
+    private String doubleTapCode;
+    private String longPressCode;
 
     public RemoteControlView(final Context context, final PcRemoteHub hub) {
         super(context);
         this.ctx = context;
         this.hub = hub;
+        this.prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+
+        // Load persisted custom buttons & gestures
+        leftCodes[0] = prefs.getString("left_btn_0", "BACKSPACE");
+        leftCodes[1] = prefs.getString("left_btn_1", "COPY");
+        leftCodes[2] = prefs.getString("left_btn_2", "SELECT_ALL");
+        singleTapCode = prefs.getString("gesture_single", "SMART_COPY_ENTER");
+        doubleTapCode = prefs.getString("gesture_double", "PASTE");
+        longPressCode = prefs.getString("gesture_long", "SCREENSHOT_WINDOW");
+
         setOrientation(VERTICAL);
         setBackgroundColor(0xFF090E1A);
         setPadding(5, 3, 5, 5);
 
-        // Top compact status + gesture bar (same as 极速远控)
+        // Top compact status + pad mode + sync button
         LinearLayout infoRow = new LinearLayout(context);
         infoRow.setOrientation(HORIZONTAL);
         infoRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -66,7 +105,7 @@ public final class RemoteControlView extends LinearLayout {
         lblStatusLine.setTextColor(0xFFFBBF24);
         lblStatusLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         lblStatusLine.setSingleLine(true);
-        lblStatusLine.setText("○ 等待电脑 v1.9.0 直连");
+        lblStatusLine.setText("○ 等待电脑直连");
         infoRow.addView(lblStatusLine, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         btnPadMode = makeTinyBtn(context, "滚轮板", 0xFF0369A1);
@@ -80,12 +119,11 @@ public final class RemoteControlView extends LinearLayout {
         });
         infoRow.addView(btnPadMode, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
 
-        Button btnSync = makeTinyBtn(context, "同步", 0xFF334155);
+        Button btnSync = makeTinyBtn(context, "手势", 0xFF334155);
         btnSync.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                hub.requestProfileSync();
-                Toast.makeText(context, "正在从电脑拉取云端配置...", Toast.LENGTH_SHORT).show();
+                showGestureConfigMenu();
             }
         });
         LayoutParams syncLp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
@@ -98,11 +136,16 @@ public final class RemoteControlView extends LinearLayout {
         lblGestureLine.setTextColor(0xFF38BDF8);
         lblGestureLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         lblGestureLine.setSingleLine(true);
-        lblGestureLine.setPadding(2, 1, 2, 3);
-        lblGestureLine.setText("单:回车  ·  双:粘贴  ·  长:解除");
+        lblGestureLine.setPadding(2, 2, 2, 3);
+        lblGestureLine.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showGestureConfigMenu();
+            }
+        });
         addView(lblGestureLine, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        // Main Split Area: Left 3 Big Buttons + Right Big Control Pad
+        // Main Split Area: Left 3 Customizable Big Buttons + Right Big Control Pad
         LinearLayout splitRow = new LinearLayout(context);
         splitRow.setOrientation(HORIZONTAL);
         LayoutParams splitLp = new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f);
@@ -113,8 +156,7 @@ public final class RemoteControlView extends LinearLayout {
         leftLp.rightMargin = 5;
         splitRow.addView(leftBtnColumn, leftLp);
 
-        // Default exact 3 buttons requested: 复制 / 截屏 / 全选
-        rebuildLeftButtons(defaultLeftButtons());
+        rebuildLeftButtons();
 
         controlPad = new ControlPadCanvas(context, hub);
         controlPad.setScrollMode(scrollPadMode);
@@ -143,7 +185,7 @@ public final class RemoteControlView extends LinearLayout {
         btnEnter.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                hub.sendSpecialKey("ENTER");
+                executeCommand("ENTER");
                 suppressWatcher = true;
                 imeInput.setText("");
                 lastSyncedText = "";
@@ -172,44 +214,60 @@ public final class RemoteControlView extends LinearLayout {
         hub.setProfileListener(new PcRemoteHub.ProfileListener() {
             @Override
             public void onProfileSynced(String decodedJson) {
-                applySyncedProfile(decodedJson);
+                // Keep local custom edits unless user hasn't customized yet
+                if (!prefs.contains("user_customized")) {
+                    applySyncedProfile(decodedJson);
+                }
             }
         });
+
+        refreshStatus();
     }
 
-    private static final class LeftBtnSpec {
-        final String label;
-        final String code;
-        final int bgColor;
-        LeftBtnSpec(String label, String code, int bgColor) {
-            this.label = label;
-            this.code = code;
-            this.bgColor = bgColor;
+    private void executeCommand(String code) {
+        if ("CLEAR_LOCK".equals(code)) {
+            hub.sendLockCmd("clear");
+            Toast.makeText(ctx, "已解除窗口锁定", Toast.LENGTH_SHORT).show();
+        } else if ("LOCK_PC".equals(code) || "SHOW_DESKTOP".equals(code)) {
+            hub.sendSysCmd(code);
+        } else {
+            hub.sendSpecialKey(code);
         }
     }
 
-    private List<LeftBtnSpec> defaultLeftButtons() {
-        List<LeftBtnSpec> list = new ArrayList<LeftBtnSpec>();
-        list.add(new LeftBtnSpec("复制", "COPY", 0xFF0E7490));
-        list.add(new LeftBtnSpec("截屏", "SCREENSHOT_WINDOW", 0xFFB45309));
-        list.add(new LeftBtnSpec("全选", "SELECT_ALL", 0xFF6D28D9));
-        return list;
-    }
-
-    private void rebuildLeftButtons(List<LeftBtnSpec> specs) {
+    private void rebuildLeftButtons() {
         leftBtnColumn.removeAllViews();
-        for (int i = 0; i < specs.size(); i++) {
-            final LeftBtnSpec sp = specs.get(i);
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            final String code = leftCodes[i];
             Button b = new Button(ctx);
-            b.setText(sp.label);
+            b.setText(shortForCode(code));
             b.setTextColor(0xFFF8FAFC);
-            b.setBackgroundColor(sp.bgColor);
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            b.setBackgroundColor(colorForCode(code));
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             b.setPadding(2, 4, 2, 4);
             b.setOnClickListener(new OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    hub.sendSpecialKey(sp.code);
+                    executeCommand(leftCodes[idx]);
+                }
+            });
+            b.setOnLongClickListener(new OnLongClickListener() {
+                @Override
+                public boolean onLongClick(View v) {
+                    showCommandPicker("选择左侧第 " + (idx + 1) + " 键功能", new CommandSelected() {
+                        @Override
+                        public void onSelected(String newCode) {
+                            leftCodes[idx] = newCode;
+                            prefs.edit()
+                                    .putString("left_btn_" + idx, newCode)
+                                    .putBoolean("user_customized", true)
+                                    .commit();
+                            rebuildLeftButtons();
+                            Toast.makeText(ctx, "已设为: " + shortForCode(newCode), Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                    return true;
                 }
             });
             LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f);
@@ -218,60 +276,100 @@ public final class RemoteControlView extends LinearLayout {
         }
     }
 
+    private interface CommandSelected {
+        void onSelected(String code);
+    }
+
+    private void showCommandPicker(String title, final CommandSelected cb) {
+        AlertDialog.Builder builder = new AlertDialog.Builder(ctx);
+        builder.setTitle(title);
+        builder.setItems(CMD_LABELS, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (which >= 0 && which < CMD_CODES.length) {
+                    cb.onSelected(CMD_CODES[which]);
+                }
+            }
+        });
+        builder.setNegativeButton("取消", null);
+        builder.show();
+    }
+
+    private void showGestureConfigMenu() {
+        String[] items = new String[] {
+                "修改【单击】 (当前: " + shortForCode(singleTapCode) + ")",
+                "修改【双击】 (当前: " + shortForCode(doubleTapCode) + ")",
+                "修改【长按】 (当前: " + shortForCode(longPressCode) + ")",
+                "从电脑拉取云端配置"
+        };
+        AlertDialog.Builder builder = new AlertDialog.Builder(ctx);
+        builder.setTitle("自定义右侧控屏手势");
+        builder.setItems(items, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (which == 0) {
+                    showCommandPicker("设置【单击】功能", new CommandSelected() {
+                        @Override
+                        public void onSelected(String code) {
+                            singleTapCode = code;
+                            prefs.edit().putString("gesture_single", code).putBoolean("user_customized", true).commit();
+                            refreshStatus();
+                        }
+                    });
+                } else if (which == 1) {
+                    showCommandPicker("设置【双击】功能", new CommandSelected() {
+                        @Override
+                        public void onSelected(String code) {
+                            doubleTapCode = code;
+                            prefs.edit().putString("gesture_double", code).putBoolean("user_customized", true).commit();
+                            refreshStatus();
+                        }
+                    });
+                } else if (which == 2) {
+                    showCommandPicker("设置【长按】功能", new CommandSelected() {
+                        @Override
+                        public void onSelected(String code) {
+                            longPressCode = code;
+                            prefs.edit().putString("gesture_long", code).putBoolean("user_customized", true).commit();
+                            refreshStatus();
+                        }
+                    });
+                } else if (which == 3) {
+                    prefs.edit().remove("user_customized").commit();
+                    hub.requestProfileSync();
+                    Toast.makeText(ctx, "正在拉取电脑端配置...", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        builder.setNegativeButton("关闭", null);
+        builder.show();
+    }
+
     private void applySyncedProfile(String decodedJson) {
         try {
             JSONObject root = new JSONObject(decodedJson);
-            JSONObject prefs = root.optJSONObject("pc_input_prefs");
-            if (prefs == null) prefs = root;
-            String st = prefs.optString("pad_single_tap", "");
-            String dt = prefs.optString("pad_double_tap", "");
+            JSONObject prefsObj = root.optJSONObject("pc_input_prefs");
+            if (prefsObj == null) prefsObj = root;
+            String st = prefsObj.optString("pad_single_tap", "");
+            String dt = prefsObj.optString("pad_double_tap", "");
             if (st.length() > 0) singleTapCode = st;
             if (dt.length() > 0) doubleTapCode = dt;
-
-            String rawBtns = prefs.optString("pad_buttons_v2", "");
-            if (rawBtns.length() > 0) {
-                String[] lines = rawBtns.split("\n");
-                List<LeftBtnSpec> parsed = new ArrayList<LeftBtnSpec>();
-                for (int i = 0; i < lines.length && parsed.size() < 5; i++) {
-                    String[] parts = lines[i].trim().split("\\|");
-                    if (parts.length >= 2 && parts[1].length() > 0) {
-                        String code = parts[1];
-                        parsed.add(new LeftBtnSpec(labelForCode(code), code, colorForCode(code)));
-                    }
-                }
-                if (!parsed.isEmpty()) {
-                    rebuildLeftButtons(parsed);
-                }
-            }
             refreshStatus();
         } catch (Throwable ignored) {}
     }
 
-    private String labelForCode(String code) {
-        if ("COPY".equals(code)) return "复制";
-        if ("PASTE".equals(code)) return "粘贴";
-        if ("SELECT_ALL".equals(code)) return "全选";
-        if ("SCREENSHOT_WINDOW".equals(code)) return "截屏";
-        if ("SCREENSHOT_FULL".equals(code)) return "全屏截";
-        if ("SNIP_TOOL".equals(code)) return "框选截";
-        if ("ENTER".equals(code)) return "回车";
-        if ("SMART_COPY_ENTER".equals(code)) return "复/回";
-        if ("UNDO".equals(code)) return "撤回";
-        if ("BACKSPACE".equals(code)) return "退格";
-        if ("DELETE".equals(code)) return "删除";
-        if ("ESC".equals(code)) return "ESC";
-        if ("ZOOM_IN".equals(code)) return "放大";
-        if ("ZOOM_OUT".equals(code)) return "缩小";
-        if ("ALT_TAB".equals(code)) return "切窗";
-        if ("CLOSE_TAB".equals(code)) return "关页";
-        if ("SHOW_DESKTOP".equals(code)) return "桌面";
+    private String shortForCode(String code) {
+        for (int i = 0; i < CMD_CODES.length; i++) {
+            if (CMD_CODES[i].equals(code)) return CMD_SHORTS[i];
+        }
         return code;
     }
 
     private int colorForCode(String code) {
+        if ("BACKSPACE".equals(code) || "DELETE".equals(code) || "CLOSE_TAB".equals(code)) return 0xFFB91C1C;
         if ("COPY".equals(code) || "SMART_COPY_ENTER".equals(code)) return 0xFF0E7490;
         if ("SCREENSHOT_WINDOW".equals(code) || "SCREENSHOT_FULL".equals(code) || "SNIP_TOOL".equals(code)) return 0xFFB45309;
-        if ("SELECT_ALL".equals(code) || "UNDO".equals(code)) return 0xFF6D28D9;
+        if ("SELECT_ALL".equals(code) || "UNDO".equals(code) || "REDO".equals(code)) return 0xFF6D28D9;
         if ("PASTE".equals(code) || "ENTER".equals(code)) return 0xFF047857;
         return 0xFF1E293B;
     }
@@ -283,13 +381,13 @@ public final class RemoteControlView extends LinearLayout {
             lblStatusLine.setText("● 已直连 " + hub.getConnectedPcIp() + lockTxt);
             lblStatusLine.setTextColor(0xFF34D399);
         } else {
-            lblStatusLine.setText("○ 等待电脑 v1.9.0 直连 (" + PcRemoteHub.getLocalIpAddress() + ")");
+            lblStatusLine.setText("○ 等待电脑直连 (" + PcRemoteHub.getLocalIpAddress() + ")");
             lblStatusLine.setTextColor(0xFFFBBF24);
         }
         String singleLabel = "SMART_COPY_ENTER".equals(singleTapCode)
                 ? (hub.pcHasSelection ? "复制" : "回车")
-                : labelForCode(singleTapCode);
-        lblGestureLine.setText("单:" + singleLabel + "  ·  双:" + labelForCode(doubleTapCode) + "  ·  长:解除");
+                : shortForCode(singleTapCode);
+        lblGestureLine.setText("单:" + singleLabel + " · 双:" + shortForCode(doubleTapCode) + " · 长:" + shortForCode(longPressCode) + " (点改)");
         lblGestureLine.setTextColor(hub.pcHasSelection ? 0xFFFBBF24 : 0xFF38BDF8);
         controlPad.setSelectionHint(hub.pcHasSelection);
     }
@@ -322,14 +420,6 @@ public final class RemoteControlView extends LinearLayout {
         return b;
     }
 
-    /**
-     * Right big control pad matching 极速远控:
-     * - Scroll mode (default): slide up/down scrolls window under cursor + keeps window focused
-     * - Cursor mode: slide moves cursor + keeps window focused
-     * - Single tap: SMART_COPY_ENTER (0.1s live Copy / Enter)
-     * - Double tap: PASTE
-     * - Long press (450ms): Clear input window lock (长:解除)
-     */
     private final class ControlPadCanvas extends View {
         private final PcRemoteHub hub;
         private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -353,17 +443,19 @@ public final class RemoteControlView extends LinearLayout {
         private final Runnable pendingSingleTap = new Runnable() {
             @Override
             public void run() {
-                hub.sendSpecialKey(singleTapCode);
+                executeCommand(singleTapCode);
             }
         };
 
-        private final Runnable longPressClear = new Runnable() {
+        private final Runnable longPressAction = new Runnable() {
             @Override
             public void run() {
                 if (!moved) {
                     longTriggered = true;
-                    hub.sendLockCmd("clear");
-                    Toast.makeText(ctx, "已解除窗口锁定", Toast.LENGTH_SHORT).show();
+                    lastTapTime = 0L;
+                    handler.removeCallbacks(pendingSingleTap);
+                    executeCommand(longPressCode);
+                    Toast.makeText(ctx, "已执行长按: " + shortForCode(longPressCode), Toast.LENGTH_SHORT).show();
                 }
             }
         };
@@ -374,9 +466,9 @@ public final class RemoteControlView extends LinearLayout {
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(2f);
             titlePaint.setTextAlign(Paint.Align.CENTER);
-            titlePaint.setTextSize(15f);
+            titlePaint.setTextSize(14f);
             subPaint.setTextAlign(Paint.Align.CENTER);
-            subPaint.setTextSize(11.5f);
+            subPaint.setTextSize(11f);
         }
 
         void setScrollMode(boolean scroll) {
@@ -397,14 +489,14 @@ public final class RemoteControlView extends LinearLayout {
             canvas.drawRoundRect(box, 10f, 10f, borderPaint);
 
             float cx = getWidth() * 0.5f;
-            float cy = getHeight() * 0.45f;
+            float cy = getHeight() * 0.43f;
             titlePaint.setColor(hasSelection ? 0xFFFBBF24 : 0xFF38BDF8);
-            titlePaint.setTextSize(14.5f);
             canvas.drawText(scrollMode ? "右侧滑屏控制区 (滚轮)" : "右侧滑屏控制区 (光标)", cx, cy, titlePaint);
 
             subPaint.setColor(0xFF94A3B8);
-            String tip = hasSelection ? "已选中文字 · 单击=复制 / 双击=粘贴" : "单击=回车 · 双击=粘贴 · 长按=解除";
-            canvas.drawText(tip, cx, cy + 24f, subPaint);
+            String sLbl = "SMART_COPY_ENTER".equals(singleTapCode) ? (hasSelection ? "复制" : "回车") : shortForCode(singleTapCode);
+            canvas.drawText("单:" + sLbl + " · 双:" + shortForCode(doubleTapCode) + " · 长:" + shortForCode(longPressCode), cx, cy + 22f, subPaint);
+            canvas.drawText("长按左侧按钮可自定义功能", cx, cy + 42f, subPaint);
         }
 
         @Override
@@ -422,17 +514,17 @@ public final class RemoteControlView extends LinearLayout {
                 moved = false;
                 longTriggered = false;
                 padTouchSent = false;
-                handler.removeCallbacks(longPressClear);
-                handler.postDelayed(longPressClear, 450L);
+                handler.removeCallbacks(longPressAction);
+                handler.postDelayed(longPressAction, 460L);
                 return true;
             } else if (action == MotionEvent.ACTION_MOVE) {
                 float dx = x - lastX;
                 float dy = y - lastY;
                 lastX = x;
                 lastY = y;
-                if (!moved && (Math.abs(x - downX) > 6f || Math.abs(y - downY) > 6f)) {
+                if (!moved && (Math.abs(x - downX) > 18f || Math.abs(y - downY) > 18f)) {
                     moved = true;
-                    handler.removeCallbacks(longPressClear);
+                    handler.removeCallbacks(longPressAction);
                     handler.removeCallbacks(pendingSingleTap);
                     if (!padTouchSent) {
                         padTouchSent = true;
@@ -445,9 +537,7 @@ public final class RemoteControlView extends LinearLayout {
                         if (Math.abs(scrollAccum) >= 12f) {
                             int wheel = Math.round(scrollAccum * 6f);
                             scrollAccum = 0f;
-                            if (wheel != 0) {
-                                hub.sendScroll(wheel, true);
-                            }
+                            if (wheel != 0) hub.sendScroll(wheel, true);
                         }
                     } else {
                         int mx = Math.round(dx * 1.9f);
@@ -457,21 +547,21 @@ public final class RemoteControlView extends LinearLayout {
                 }
                 return true;
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                handler.removeCallbacks(longPressClear);
+                handler.removeCallbacks(longPressAction);
                 if (padTouchSent) {
                     padTouchSent = false;
                     hub.sendPadTouch(false);
                 }
                 if (action == MotionEvent.ACTION_UP && !moved && !longTriggered) {
                     long now = SystemClock.uptimeMillis();
-                    if (now - lastTapTime < 260L) {
+                    if (now - lastTapTime < 340L) {
                         lastTapTime = 0L;
                         handler.removeCallbacks(pendingSingleTap);
-                        hub.sendSpecialKey(doubleTapCode);
+                        executeCommand(doubleTapCode);
                     } else {
                         lastTapTime = now;
                         handler.removeCallbacks(pendingSingleTap);
-                        handler.postDelayed(pendingSingleTap, 250L);
+                        handler.postDelayed(pendingSingleTap, 320L);
                     }
                 }
                 return true;

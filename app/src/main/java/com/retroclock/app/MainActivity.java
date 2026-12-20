@@ -35,6 +35,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     private static final int TAB_CLOCK = 0;
     private static final int TAB_TOUCHPAD = 1;
     private static final int TAB_SUNFLOWER = 2;
+    private static final int TAB_TOOLBOX = 3;
 
     private static final int[] MEDITATION_PRESETS = { 5, 10, 15, 25, 45 };
 
@@ -46,11 +47,13 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     private LinearLayout clockContainer;
     private RemoteControlView remoteView;
     private SunflowerCanvasView sunflowerView;
+    private ToolboxView toolboxView;
     private FrameLayout contentFrame;
 
     private Button btnTabClock;
     private Button btnTabTouchpad;
     private Button btnTabSunflower;
+    private Button btnTabToolbox;
     private TextView lblConnDot;
     private Button btnMeditate;
 
@@ -172,26 +175,33 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         lblConnDot.setPadding(4, 0, 6, 0);
         topBar.addView(lblConnDot);
 
-        btnTabClock = makeTabBtn("翻页钟");
+        btnTabClock = makeTabBtn("时钟");
         btnTabClock.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) { switchTab(TAB_CLOCK); }
         });
         topBar.addView(btnTabClock, tabLp());
 
-        btnTabTouchpad = makeTabBtn("极速远控");
+        btnTabTouchpad = makeTabBtn("远控");
         btnTabTouchpad.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) { switchTab(TAB_TOUCHPAD); }
         });
         topBar.addView(btnTabTouchpad, tabLp());
 
-        btnTabSunflower = makeTabBtn("向日葵控屏");
+        btnTabSunflower = makeTabBtn("控屏");
         btnTabSunflower.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) { switchTab(TAB_SUNFLOWER); }
         });
         topBar.addView(btnTabSunflower, tabLp());
+
+        btnTabToolbox = makeTabBtn("工具");
+        btnTabToolbox.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { switchTab(TAB_TOOLBOX); }
+        });
+        topBar.addView(btnTabToolbox, tabLp());
 
         root.addView(topBar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -281,9 +291,22 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             }
         });
 
+        toolboxView = new ToolboxView(this, remoteHub);
+        remoteHub.setToolboxListener(new PcRemoteHub.ToolboxListener() {
+            @Override
+            public void onPcStats(int cpuPct, int ramPct) {
+                toolboxView.updatePcStats(cpuPct, ramPct);
+            }
+            @Override
+            public void onClipPushed(String text) {
+                toolboxView.addClipboardEntry(text);
+            }
+        });
+
         contentFrame.addView(clockContainer);
         contentFrame.addView(remoteView);
         contentFrame.addView(sunflowerView);
+        contentFrame.addView(toolboxView);
 
         setContentView(root);
         switchTab(TAB_TOUCHPAD);
@@ -301,10 +324,12 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         clockContainer.setVisibility(tab == TAB_CLOCK ? View.VISIBLE : View.GONE);
         remoteView.setVisibility(tab == TAB_TOUCHPAD ? View.VISIBLE : View.GONE);
         sunflowerView.setVisibility(tab == TAB_SUNFLOWER ? View.VISIBLE : View.GONE);
+        toolboxView.setVisibility(tab == TAB_TOOLBOX ? View.VISIBLE : View.GONE);
 
         btnTabClock.setBackgroundColor(tab == TAB_CLOCK ? 0xFF0284C7 : 0xFF1E293B);
         btnTabTouchpad.setBackgroundColor(tab == TAB_TOUCHPAD ? 0xFF0284C7 : 0xFF1E293B);
         btnTabSunflower.setBackgroundColor(tab == TAB_SUNFLOWER ? 0xFF0284C7 : 0xFF1E293B);
+        btnTabToolbox.setBackgroundColor(tab == TAB_TOOLBOX ? 0xFF0284C7 : 0xFF1E293B);
 
         if (tab == TAB_SUNFLOWER) {
             sunflowerView.startStreaming();
