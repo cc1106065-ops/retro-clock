@@ -938,7 +938,7 @@ public final class RemoteControlView extends LinearLayout {
                 float y = ev.getY();
                 if (x >= stopBtnRect.left - 10f && x <= stopBtnRect.right + 10f &&
                     y >= stopBtnRect.top - 10f && y <= stopBtnRect.bottom + 10f) {
-                    triggerVibe(VIBE_MS[vibeLevel]);
+                    vibrateMs(VIBE_MS[vibeLevel]);
                     hub.sendMicStreamReq(false);
                 }
             }
