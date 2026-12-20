@@ -169,7 +169,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
                 PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
                 if (pm != null) {
                     screenWakeLock = pm.newWakeLock(
-                            PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ON_AFTER_RELEASE,
+                            PowerManager.FULL_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP | PowerManager.ON_AFTER_RELEASE,
                             "RetroClock:AlwaysAwake");
                     screenWakeLock.setReferenceCounted(false);
                 }
@@ -341,6 +341,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         remoteView.setSensorBrightnessCallback(new RemoteControlView.SensorBrightnessCallback() {
             @Override
             public void onSensorDim(boolean ultraDark) {
+                if (remoteView == null || !remoteView.isPowerSaveEnabled()) return;
                 uiHandler.removeCallbacks(idleDimRunnable);
                 screenDimmed = true;
                 applyWindowBrightness(ultraDark ? 0.01f : IDLE_DIM_BRIGHTNESS);

@@ -37,7 +37,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.2.7";
+    private static final String APP_VER_NAME = "v3.2.8";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -183,6 +183,7 @@ public final class RemoteControlView extends LinearLayout {
 
     private boolean isDarkAmbient = false;
     private long lastMotionOrWakeMs = 0L;
+    private long lastAccelProcMs = 0L;
 
     // Battery runtime estimation state
     private int batStartPct = -1;
@@ -765,12 +766,14 @@ public final class RemoteControlView extends LinearLayout {
             } else if (type == Sensor.TYPE_LIGHT) {
                 float lux = ev.values[0];
                 isDarkAmbient = (lux <= 12f);
-                if (sensorNightAuto && isDarkAmbient && !faceDownActive && (now - lastMotionOrWakeMs) > 5000) {
+                if (powerSaveEnabled && sensorNightAuto && isDarkAmbient && !faceDownActive && (now - lastMotionOrWakeMs) > 5000) {
                     if (sensorBrightnessCb != null && !sensorBrightnessCb.isScreenDimmed()) {
                         sensorBrightnessCb.onSensorDim(true);
                     }
                 }
             } else if (type == Sensor.TYPE_ACCELEROMETER && ev.values.length >= 3) {
+                if (now - lastAccelProcMs < 110L) return;
+                lastAccelProcMs = now;
                 float ax = ev.values[0];
                 float ay = ev.values[1];
                 float az = ev.values[2];
@@ -820,7 +823,7 @@ public final class RemoteControlView extends LinearLayout {
                         if (!faceDownActive && sensorBrightnessCb != null && sensorBrightnessCb.isScreenDimmed()) {
                             sensorBrightnessCb.onSensorWake();
                         }
-                    } else if (sensorNightAuto && isDarkAmbient && !faceDownActive && (now - lastMotionOrWakeMs) > 6000) {
+                    } else if (powerSaveEnabled && sensorNightAuto && isDarkAmbient && !faceDownActive && (now - lastMotionOrWakeMs) > 6000) {
                         if (sensorBrightnessCb != null && !sensorBrightnessCb.isScreenDimmed()) {
                             sensorBrightnessCb.onSensorDim(true);
                         }
@@ -1077,7 +1080,7 @@ public final class RemoteControlView extends LinearLayout {
                 "固定语音区高度 (当前: " + (voiceZoneLocked ? "已固定·防误拖" : "可拖动调节") + ")",
                 "底部语音区高度 (当前: " + voiceZoneHeight + "px)",
                 "传感器快捷与夜间模式 (挥手/甩动/扣桌)",
-                "省电无操作降亮度 (当前: " + (powerSaveEnabled ? "已开启" : "已关闭·常亮") + ")",
+                "省电模式·自动降亮度 (当前: " + (powerSaveEnabled ? "已开启" : "已关闭·永不降亮") + ")",
                 "电量文字大小 (当前: " + BAT_FONT_NAMES[batFontLevel] + ")",
                 "确认/按键震感 (当前: " + VIBE_NAMES[vibeLevel] + ")",
                 "左侧滑动切换震感 (当前: " + SLIDE_VIBE_NAMES[slideVibeLevel] + ")",

@@ -125,6 +125,14 @@ public final class PcRemoteHub {
     private volatile VoiceResultListener voiceResultListener = null;
     public void setVoiceResultListener(VoiceResultListener listener) { this.voiceResultListener = listener; }
     private volatile MicStreamListener micStreamListener = null;
+    private volatile int latestMicLevel = 0;
+    private final Runnable postMicLevelRunnable = new Runnable() {
+        @Override
+        public void run() {
+            MicStreamListener ml = micStreamListener;
+            if (ml != null) ml.onMicLevel(latestMicLevel);
+        }
+    };
     public void setMicStreamListener(MicStreamListener listener) { this.micStreamListener = listener; }
     private volatile boolean micStreamActive = false;
     private volatile float micGain = 2.4f;
@@ -745,6 +753,7 @@ public final class PcRemoteHub {
     }
 
     private void streamAudioToPc(Socket sock) {
+        try { Thread.currentThread().setPriority(Thread.NORM_PRIORITY - 1); } catch (Throwable ignored) {}
         AudioRecord ar = null;
         try {
             int sampleRate = 16000;
@@ -807,17 +816,17 @@ public final class PcRemoteHub {
                 out.write(bBuf, 0, read * 2);
 
                 long now = System.currentTimeMillis();
-                if (now - lastLevelPost >= 110L) {
+                if (now - lastLevelPost >= 220L) {
                     lastLevelPost = now;
-                    double rms = Math.sqrt((double) sumSq / Math.max(1, read));
-                    double norm = Math.min(1.0d, rms / 3600.0d);
-                    final int lvl = Math.min(100, (int) (Math.pow(norm, 0.65d) * 100.0d));
-                    final MicStreamListener ml = micStreamListener;
-                    if (ml != null) {
-                        mainHandler.post(new Runnable() {
-                            @Override
-                            public void run() { ml.onMicLevel(lvl); }
-                        });
+                    long meanSq = sumSq / Math.max(1, read);
+                    int rmsInt = (int) Math.sqrt((double) meanSq);
+                    int lvl = (rmsInt * 100) / 2800;
+                    if (lvl > 100) lvl = 100;
+                    if (lvl < 0) lvl = 0;
+                    latestMicLevel = lvl;
+                    if (micStreamListener != null) {
+                        mainHandler.removeCallbacks(postMicLevelRunnable);
+                        mainHandler.post(postMicLevelRunnable);
                     }
                 }
             }
