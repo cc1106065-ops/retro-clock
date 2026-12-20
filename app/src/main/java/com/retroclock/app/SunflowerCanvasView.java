@@ -18,11 +18,12 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Pure Canvas Sunflower Remote Screen for Android 2.3.5 (API 10 / 320x480):
- * - Streams RGB_565 frames from PocketHubInput v1.9.0 (default 240p for smooth single-core decoding, toggleable to 360p)
- * - Draws live Windows cursor shape
- * - Supports Touchpad-style relative mode OR Direct absolute tap mode
- * - Single tap = Left click; Long press (350ms) + slide = Hold left button & drag window
+ * Pure Canvas Sunflower Remote Screen for Android 2.3.5 (API 10 / 320x480) — v2.5.0:
+ * - Quality selector: 240P (流畅) / 360P (均衡推荐) / 720P (高清看字)
+ * - Full 2-finger pinch-to-zoom (1.0x ~ 4.0x) + simultaneous 2-finger pan
+ * - When zoomed > 1.05x: 1-finger slide smoothly pans viewport, 1-finger tap still clicks exact zoomed PC coordinate,
+ *   long-press (350ms) + slide still holds left mouse button to drag windows
+ * - Tap zoom indicator button ("1.0x" / "2.4x") to instantly reset to 1.0x full screen
  */
 public final class SunflowerCanvasView extends LinearLayout implements PcRemoteHub.FrameListener {
     public interface OrientationCallback {
@@ -34,10 +35,11 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
     private final ScreenCanvas screenCanvas;
     private final Button btnQuality;
     private final Button btnPointerMode;
+    private final Button btnZoomReset;
     private final TextView lblFps;
 
     private boolean directTouchMode = true; // true = tap where you touch, false = touchpad relative move
-    private String currentMode = "240p";
+    private String currentMode = "360p";
 
     public SunflowerCanvasView(Context context, final PcRemoteHub hub, OrientationCallback orientationCb) {
         super(context);
@@ -46,20 +48,29 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
         setOrientation(VERTICAL);
         setBackgroundColor(0xFF000000);
 
-        screenCanvas = new ScreenCanvas(context, hub);
+        screenCanvas = new ScreenCanvas(context, hub, new ZoomListener() {
+            @Override
+            public void onZoomChanged(float scale) {
+                if (btnZoomReset != null) {
+                    int tenths = Math.round(scale * 10f);
+                    btnZoomReset.setText((tenths / 10) + "." + (tenths % 10) + "x");
+                    btnZoomReset.setBackgroundColor(scale > 1.05f ? 0xFFD97706 : 0xFF334155);
+                }
+            }
+        });
         addView(screenCanvas, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
         // Compact bottom toolbar for 3.5" screen
         LinearLayout bar = new LinearLayout(context);
         bar.setOrientation(HORIZONTAL);
         bar.setBackgroundColor(0xFF0F172A);
-        bar.setPadding(3, 3, 3, 3);
+        bar.setPadding(2, 3, 2, 3);
 
         lblFps = new TextView(context);
-        lblFps.setText("0fps");
+        lblFps.setText("0f");
         lblFps.setTextColor(0xFF34D399);
-        lblFps.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        lblFps.setPadding(4, 0, 4, 0);
+        lblFps.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        lblFps.setPadding(3, 0, 3, 0);
         bar.addView(lblFps, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
 
         Button btnRight = makeBarBtn(context, "右键", 0xFF7C3AED);
@@ -71,7 +82,7 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
         });
         bar.addView(btnRight, weightLp());
 
-        Button btnUp = makeBarBtn(context, "滚▲", 0xFF1E293B);
+        Button btnUp = makeBarBtn(context, "▲", 0xFF1E293B);
         btnUp.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -80,7 +91,7 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
         });
         bar.addView(btnUp, weightLp());
 
-        Button btnDn = makeBarBtn(context, "滚▼", 0xFF1E293B);
+        Button btnDn = makeBarBtn(context, "▼", 0xFF1E293B);
         btnDn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -100,11 +111,17 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
         });
         bar.addView(btnPointerMode, weightLp());
 
-        btnQuality = makeBarBtn(context, "240P", 0xFF334155);
+        btnQuality = makeBarBtn(context, "360P", 0xFF0F766E);
         btnQuality.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                currentMode = "240p".equals(currentMode) ? "360p" : "240p";
+                if ("240p".equals(currentMode)) {
+                    currentMode = "360p";
+                } else if ("360p".equals(currentMode)) {
+                    currentMode = "720p";
+                } else {
+                    currentMode = "240p";
+                }
                 btnQuality.setText(currentMode.toUpperCase());
                 if (hub.streamActive) {
                     hub.sendStreamCmd(true, currentMode);
@@ -112,6 +129,15 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
             }
         });
         bar.addView(btnQuality, weightLp());
+
+        btnZoomReset = makeBarBtn(context, "1.0x", 0xFF334155);
+        btnZoomReset.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                screenCanvas.resetZoom();
+            }
+        });
+        bar.addView(btnZoomReset, weightLp());
 
         Button btnRot = makeBarBtn(context, "横竖", 0xFF475569);
         btnRot.setOnClickListener(new OnClickListener() {
@@ -141,7 +167,7 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
         post(new Runnable() {
             @Override
             public void run() {
-                lblFps.setText(fps + "fps");
+                lblFps.setText(fps + "f");
                 screenCanvas.updateFrame(bmp, curX, curY, curShape);
             }
         });
@@ -149,8 +175,8 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
 
     private LayoutParams weightLp() {
         LayoutParams lp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
-        lp.leftMargin = 2;
-        lp.rightMargin = 2;
+        lp.leftMargin = 1;
+        lp.rightMargin = 1;
         return lp;
     }
 
@@ -159,8 +185,8 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
         b.setText(label);
         b.setTextColor(0xFFF8FAFC);
         b.setBackgroundColor(bgColor);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        b.setPadding(2, 6, 2, 6);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        b.setPadding(1, 6, 1, 6);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
         b.setMinWidth(0);
@@ -168,8 +194,13 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
         return b;
     }
 
+    private interface ZoomListener {
+        void onZoomChanged(float scale);
+    }
+
     private static final class ScreenCanvas extends View {
         private final PcRemoteHub hub;
+        private final ZoomListener zoomListener;
         private final Paint bmpPaint = new Paint();
         private final Paint cursorFill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint cursorStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -185,6 +216,17 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
         private int curShape = 0;
         private boolean directTouchMode = true;
 
+        // Pinch-to-zoom & pan state
+        private float zoomScale = 1.0f;
+        private float panX = 0f;
+        private float panY = 0f;
+        private boolean pinching = false;
+        private boolean gestureHadMultiTouch = false;
+        private float pinchStartDist = 1f;
+        private float pinchStartScale = 1f;
+        private float pinchLastMidX = 0f;
+        private float pinchLastMidY = 0f;
+
         private float downX = 0f;
         private float downY = 0f;
         private float lastX = 0f;
@@ -196,7 +238,7 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
         private final Runnable longPressDrag = new Runnable() {
             @Override
             public void run() {
-                if (!moved && !draggingLeft) {
+                if (!moved && !draggingLeft && !pinching && !gestureHadMultiTouch) {
                     draggingLeft = true;
                     if (directTouchMode) {
                         sendAbsForPoint(downX, downY);
@@ -207,9 +249,10 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
             }
         };
 
-        ScreenCanvas(Context ctx, PcRemoteHub hub) {
+        ScreenCanvas(Context ctx, PcRemoteHub hub, ZoomListener zl) {
             super(ctx);
             this.hub = hub;
+            this.zoomListener = zl;
             bmpPaint.setFilterBitmap(true);
             cursorFill.setStyle(Paint.Style.FILL);
             cursorFill.setColor(0xFFFFFFFF);
@@ -223,6 +266,14 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
 
         void setDirectTouchMode(boolean direct) {
             this.directTouchMode = direct;
+        }
+
+        void resetZoom() {
+            zoomScale = 1.0f;
+            panX = 0f;
+            panY = 0f;
+            if (zoomListener != null) zoomListener.onZoomChanged(zoomScale);
+            invalidate();
         }
 
         void updateFrame(Bitmap bmp, int cx, int cy, int shape) {
@@ -246,6 +297,21 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
             invalidate();
         }
 
+        private void clampPan(int bw, int bh) {
+            int vw = getWidth();
+            int vh = getHeight();
+            if (vw <= 0 || vh <= 0 || bw <= 0 || bh <= 0) return;
+            float baseScale = Math.min((float) vw / bw, (float) vh / bh);
+            float dw = bw * baseScale * zoomScale;
+            float dh = bh * baseScale * zoomScale;
+            float maxPanX = Math.max(0f, (dw - vw) * 0.5f);
+            float maxPanY = Math.max(0f, (dh - vh) * 0.5f);
+            if (panX < -maxPanX) panX = -maxPanX;
+            if (panX > maxPanX) panX = maxPanX;
+            if (panY < -maxPanY) panY = -maxPanY;
+            if (panY > maxPanY) panY = maxPanY;
+        }
+
         private void computeDstRect(int bw, int bh) {
             int vw = getWidth();
             int vh = getHeight();
@@ -253,11 +319,12 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
                 dstRect.set(0, 0, vw, vh);
                 return;
             }
-            float scale = Math.min((float) vw / bw, (float) vh / bh);
-            float dw = bw * scale;
-            float dh = bh * scale;
-            float left = (vw - dw) * 0.5f;
-            float top = (vh - dh) * 0.5f;
+            clampPan(bw, bh);
+            float baseScale = Math.min((float) vw / bw, (float) vh / bh);
+            float dw = bw * baseScale * zoomScale;
+            float dh = bh * baseScale * zoomScale;
+            float left = (vw - dw) * 0.5f + panX;
+            float top = (vh - dh) * 0.5f + panY;
             dstRect.set(left, top, left + dw, top + dh);
         }
 
@@ -268,13 +335,21 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
             hub.queueMouseMoveAbs(nx, ny);
         }
 
+        private static float spacing(MotionEvent e) {
+            if (e.getPointerCount() < 2) return 1f;
+            float dx = e.getX(0) - e.getX(1);
+            float dy = e.getY(0) - e.getY(1);
+            float d = (float) Math.sqrt(dx * dx + dy * dy);
+            return d < 10f ? 10f : d;
+        }
+
         @Override
         protected void onDraw(Canvas canvas) {
             canvas.drawColor(0xFF000000);
             if (currentBmp == null || currentBmp.isRecycled()) {
                 String msg = hub.isConnected()
                         ? "正在接收电脑画面 (端口 8100)..."
-                        : "等待电脑 PocketHubInput v1.9.0 自动直连...";
+                        : "等待电脑 PocketHubInput v1.9.3 自动直连...";
                 canvas.drawText(msg, getWidth() * 0.5f, getHeight() * 0.5f, infoPaint);
                 return;
             }
@@ -288,7 +363,6 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
             float px = dstRect.left + (curX / 10000f) * dstRect.width();
             float py = dstRect.top + (curY / 10000f) * dstRect.height();
             if (curShape == 1) {
-                // I-Beam text cursor
                 cursorStroke.setColor(0xFFFFFFFF);
                 canvas.drawLine(px, py - 7f, px, py + 7f, cursorStroke);
                 canvas.drawLine(px - 3f, py - 7f, px + 3f, py - 7f, cursorStroke);
@@ -310,33 +384,103 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
         @Override
         public boolean onTouchEvent(MotionEvent event) {
             int action = event.getAction() & MotionEvent.ACTION_MASK;
-            float x = event.getX();
-            float y = event.getY();
 
             if (action == MotionEvent.ACTION_DOWN) {
-                downX = x;
-                downY = y;
-                lastX = x;
-                lastY = y;
+                downX = event.getX();
+                downY = event.getY();
+                lastX = downX;
+                lastY = downY;
                 downTime = SystemClock.uptimeMillis();
                 moved = false;
                 draggingLeft = false;
+                pinching = false;
+                gestureHadMultiTouch = false;
                 handler.removeCallbacks(longPressDrag);
                 handler.postDelayed(longPressDrag, 350L);
-                if (directTouchMode) {
-                    sendAbsForPoint(x, y);
+                if (directTouchMode && zoomScale <= 1.05f) {
+                    sendAbsForPoint(downX, downY);
+                }
+                return true;
+            } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                if (event.getPointerCount() >= 2) {
+                    handler.removeCallbacks(longPressDrag);
+                    if (draggingLeft) {
+                        draggingLeft = false;
+                        hub.sendMouseBtn("left", "up");
+                    }
+                    pinching = true;
+                    gestureHadMultiTouch = true;
+                    moved = true;
+                    pinchStartDist = spacing(event);
+                    pinchStartScale = zoomScale;
+                    pinchLastMidX = (event.getX(0) + event.getX(1)) * 0.5f;
+                    pinchLastMidY = (event.getY(0) + event.getY(1)) * 0.5f;
                 }
                 return true;
             } else if (action == MotionEvent.ACTION_MOVE) {
+                if (pinching && event.getPointerCount() >= 2) {
+                    float curDist = spacing(event);
+                    float midX = (event.getX(0) + event.getX(1)) * 0.5f;
+                    float midY = (event.getY(0) + event.getY(1)) * 0.5f;
+                    float newScale = pinchStartScale * (curDist / Math.max(10f, pinchStartDist));
+                    if (newScale < 1.0f) newScale = 1.0f;
+                    if (newScale > 4.0f) newScale = 4.0f;
+
+                    float ratio = newScale / Math.max(1.0f, zoomScale);
+                    float cx = getWidth() * 0.5f;
+                    float cy = getHeight() * 0.5f;
+                    // Zoom around 2-finger midpoint + follow 2-finger pan simultaneously
+                    panX = (panX - (midX - cx)) * ratio + (midX - cx) + (midX - pinchLastMidX);
+                    panY = (panY - (midY - cy)) * ratio + (midY - cy) + (midY - pinchLastMidY);
+                    zoomScale = newScale;
+                    if (zoomScale <= 1.01f) {
+                        zoomScale = 1.0f;
+                        panX = 0f;
+                        panY = 0f;
+                    }
+                    pinchLastMidX = midX;
+                    pinchLastMidY = midY;
+                    if (currentBmp != null && !currentBmp.isRecycled()) {
+                        clampPan(currentBmp.getWidth(), currentBmp.getHeight());
+                    }
+                    if (zoomListener != null) zoomListener.onZoomChanged(zoomScale);
+                    invalidate();
+                    return true;
+                }
+
+                if (gestureHadMultiTouch) {
+                    return true;
+                }
+
+                float x = event.getX();
+                float y = event.getY();
                 float dx = x - lastX;
                 float dy = y - lastY;
                 lastX = x;
                 lastY = y;
-                if (!moved && (Math.abs(x - downX) > 7f || Math.abs(y - downY) > 7f)) {
+                if (!moved && (Math.abs(x - downX) > 9f || Math.abs(y - downY) > 9f)) {
                     moved = true;
                     handler.removeCallbacks(longPressDrag);
                 }
-                if (directTouchMode) {
+
+                if (draggingLeft) {
+                    // Long-press window drag works at any zoom level
+                    if (directTouchMode) {
+                        sendAbsForPoint(x, y);
+                    } else {
+                        int mx = Math.round(dx * 1.8f);
+                        int my = Math.round(dy * 1.8f);
+                        if (mx != 0 || my != 0) hub.queueMouseMoveRel(mx, my);
+                    }
+                } else if (zoomScale > 1.05f && moved) {
+                    // When zoomed in, 1-finger slide smoothly pans the enlarged PC screen
+                    panX += dx;
+                    panY += dy;
+                    if (currentBmp != null && !currentBmp.isRecycled()) {
+                        clampPan(currentBmp.getWidth(), currentBmp.getHeight());
+                    }
+                    invalidate();
+                } else if (directTouchMode) {
                     sendAbsForPoint(x, y);
                 } else {
                     int mx = Math.round(dx * 1.8f);
@@ -344,18 +488,26 @@ public final class SunflowerCanvasView extends LinearLayout implements PcRemoteH
                     if (mx != 0 || my != 0) hub.queueMouseMoveRel(mx, my);
                 }
                 return true;
+            } else if (action == MotionEvent.ACTION_POINTER_UP) {
+                if (event.getPointerCount() <= 2) {
+                    pinching = false;
+                }
+                return true;
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 handler.removeCallbacks(longPressDrag);
+                pinching = false;
                 if (draggingLeft) {
                     draggingLeft = false;
                     hub.sendMouseBtn("left", "up");
                     invalidate();
-                } else if (action == MotionEvent.ACTION_UP && !moved && (SystemClock.uptimeMillis() - downTime) < 340L) {
+                } else if (action == MotionEvent.ACTION_UP && !gestureHadMultiTouch && !moved
+                        && (SystemClock.uptimeMillis() - downTime) < 340L) {
                     if (directTouchMode) {
-                        sendAbsForPoint(x, y);
+                        sendAbsForPoint(event.getX(), event.getY());
                     }
                     hub.sendMouseBtn("left", "click");
                 }
+                gestureHadMultiTouch = false;
                 return true;
             }
             return super.onTouchEvent(event);

@@ -60,6 +60,10 @@ public final class PcRemoteHub {
         void onClipPushed(String text);
     }
 
+    public interface OtaStatusListener {
+        void onOtaStatus(boolean ok, boolean hasUpdate, String latestName, boolean pushing, String msg);
+    }
+
     private static final class ClientSession {
         final Socket socket;
         final String remoteIp;
@@ -103,6 +107,8 @@ public final class PcRemoteHub {
     private volatile ToolboxListener toolboxListener = null;
 
     public void setToolboxListener(ToolboxListener listener) { this.toolboxListener = listener; }
+    private volatile OtaStatusListener otaStatusListener = null;
+    public void setOtaStatusListener(OtaStatusListener listener) { this.otaStatusListener = listener; }
 
     public PcRemoteHub(Context ctx) {
         this.appContext = ctx != null ? ctx.getApplicationContext() : null;
@@ -318,7 +324,7 @@ public final class PcRemoteHub {
             hello.put("device", Build.MODEL != null ? Build.MODEL : "Android2.3");
             hello.put("port", TCP_PORT);
             hello.put("legacy_ota", true);
-            hello.put("verCode", 5);
+            hello.put("verCode", 7);
             hello.put("httpPort", LanStatusServer.HTTP_PORT);
             sendLineToSession(session, hello.toString());
 
@@ -362,6 +368,22 @@ public final class PcRemoteHub {
                                         mainHandler.post(new Runnable() {
                                             @Override
                                             public void run() { tl.onPcStats(cpu, ram); }
+                                        });
+                                    }
+                                } catch (Throwable ignored) {}
+                            } else if (line.indexOf("\"legacy_ota_status\"") >= 0) {
+                                try {
+                                    JSONObject obj = new JSONObject(line);
+                                    final boolean ok = obj.optBoolean("ok", true);
+                                    final boolean hasUpd = obj.optBoolean("hasUpdate", false);
+                                    final String latestName = obj.optString("latestName", "");
+                                    final boolean pushing = obj.optBoolean("pushing", false);
+                                    final String msg = obj.optString("msg", "");
+                                    final OtaStatusListener ol = otaStatusListener;
+                                    if (ol != null) {
+                                        mainHandler.post(new Runnable() {
+                                            @Override
+                                            public void run() { ol.onOtaStatus(ok, hasUpd, latestName, pushing, msg); }
                                         });
                                     }
                                 } catch (Throwable ignored) {}
@@ -570,6 +592,10 @@ public final class PcRemoteHub {
 
     public void sendSysCmd(String cmd) {
         broadcastLine("{\"type\":\"sys_cmd\",\"cmd\":\"" + cmd + "\"}");
+    }
+
+    public void requestOtaCheck(boolean autoPush) {
+        broadcastLine("{\"type\":\"legacy_ota_check\",\"verCode\":7,\"httpPort\":" + LanStatusServer.HTTP_PORT + ",\"push\":" + autoPush + "}");
     }
 
     public void requestProfileSync() {
