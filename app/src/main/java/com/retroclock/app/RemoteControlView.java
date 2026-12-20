@@ -37,7 +37,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.2.3";
+    private static final String APP_VER_NAME = "v3.2.4";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -49,7 +49,7 @@ public final class RemoteControlView extends LinearLayout {
     private static final float[] BAT_FONT_SIZES = { 11f, 14f, 16f, 20f, 24f };
 
     private static final String[] CMD_CODES = {
-            "BACKSPACE", "DELETE", "SMART_COPY_ENTER", "COPY", "PASTE",
+            "VOICE_CTRL_WIN", "BACKSPACE", "DELETE", "SMART_COPY_ENTER", "COPY", "PASTE",
             "SELECT_ALL", "ENTER", "SCREENSHOT_WINDOW", "SCREENSHOT_FULL", "SNIP_TOOL",
             "UNDO", "REDO", "ESC", "ALT_TAB", "CLOSE_TAB",
             "REFRESH", "SHOW_DESKTOP", "LOCK_PC", "CLEAR_LOCK",
@@ -57,7 +57,7 @@ public final class RemoteControlView extends LinearLayout {
     };
 
     private static final String[] CMD_LABELS = {
-            "退格/删除 (Backspace)", "向后删除 (Delete)", "智能复/回车 (有选复制/无选回车)",
+            "语音开关 (Ctrl+Win)", "退格/删除 (Backspace)", "向后删除 (Delete)", "智能复/回车 (有选复制/无选回车)",
             "复制 (Ctrl+C)", "粘贴 (Ctrl+V)", "全选 (Ctrl+A)", "回车 (Enter)",
             "截窗 (截取当前窗口)", "全屏截图", "框选截图 (Win+Shift+S)",
             "撤销 (Ctrl+Z)", "重做 (Ctrl+Y)", "取消 (Esc)", "切换窗口 (Alt+Tab)",
@@ -66,7 +66,7 @@ public final class RemoteControlView extends LinearLayout {
     };
 
     private static final String[] CMD_SHORTS = {
-            "删除", "Del", "复/回", "复制", "粘贴",
+            "语音", "删除", "Del", "复/回", "复制", "粘贴",
             "全选", "回车", "截窗", "全屏截", "框选截",
             "撤回", "重做", "ESC", "切窗", "关页",
             "刷新", "桌面", "锁屏", "解除",
@@ -570,9 +570,10 @@ public final class RemoteControlView extends LinearLayout {
                 return;
             }
             vibrateAction(false);
-            boolean currentlyActive = liveMicOverlay != null && liveMicOverlay.isMicActive();
-            hub.sendMicStreamReq(!currentlyActive);
-            controlPad.showActionPopup(tag + ": " + (currentlyActive ? "停止语音" : "开启语音"));
+            if (liveMicOverlay != null) {
+                boolean nowDict = liveMicOverlay.toggleVoiceCtrlWin();
+                controlPad.showActionPopup(tag + ": " + (nowDict ? "开始语音(Ctrl+Win)" : "停止语音(Ctrl+Win)"));
+            }
             return;
         }
         if ("CLEAR_ALL".equals(actionCode)) {
@@ -1464,8 +1465,10 @@ public final class RemoteControlView extends LinearLayout {
         private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint barBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint barFgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint barBgPaint = new Paint();
+        private final Paint barGreenPaint = new Paint();
+        private final Paint barCyanPaint = new Paint();
+        private final Paint barAmberPaint = new Paint();
         private final Paint badgeBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint badgeTxtPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stopBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1474,15 +1477,19 @@ public final class RemoteControlView extends LinearLayout {
         private final RectF handleRect = new RectF();
         private final RectF gainBadgeRect = new RectF();
         private final RectF stopBtnRect = new RectF();
-        private final RectF barRect = new RectF();
         private final RectF micHeadRect = new RectF();
         private final RectF micArcRect = new RectF();
 
-        private boolean micActive = false;
+        // Separate background hot-standby mic stream vs user Ctrl+Win dictation toggle
+        private boolean micStreamLive = false;
+        private boolean voiceDictating = false;
         private String appLabel = "语音收音";
         private int audioLevel = 0;
-        private final float[] waveHist = new float[16];
-        private int wavePhase = 0;
+
+        // Pure integer 12-bar waveform (immune to Android 2.3.5 Dalvik JIT float+setColor SIGSEGV)
+        private static final int WAVE_BARS = 12;
+        private final int[] waveEnvPct = { 66, 74, 82, 90, 96, 100, 100, 96, 90, 82, 74, 66 };
+        private final int[] waveIntHist = new int[WAVE_BARS];
 
         private boolean draggingResize = false;
         private float dragStartRawY = 0f;
@@ -1502,15 +1509,20 @@ public final class RemoteControlView extends LinearLayout {
             iconStrokePaint.setStrokeCap(Paint.Cap.ROUND);
             haloPaint.setStyle(Paint.Style.FILL);
 
-            titlePaint.setTextSize(14.5f);
+            titlePaint.setTextSize(14.0f);
             titlePaint.setFakeBoldText(true);
 
             subPaint.setColor(0xFF94A3B8);
-            subPaint.setTextSize(11f);
+            subPaint.setTextSize(10.5f);
 
             barBgPaint.setStyle(Paint.Style.FILL);
             barBgPaint.setColor(0xFF132A2E);
-            barFgPaint.setStyle(Paint.Style.FILL);
+            barGreenPaint.setStyle(Paint.Style.FILL);
+            barGreenPaint.setColor(0xFF10B981);
+            barCyanPaint.setStyle(Paint.Style.FILL);
+            barCyanPaint.setColor(0xFF22D3EE);
+            barAmberPaint.setStyle(Paint.Style.FILL);
+            barAmberPaint.setColor(0xFFF59E0B);
 
             badgeBgPaint.setStyle(Paint.Style.FILL);
             badgeBgPaint.setColor(0xCC1E293B);
@@ -1527,10 +1539,22 @@ public final class RemoteControlView extends LinearLayout {
             stopTxtPaint.setTextAlign(Paint.Align.CENTER);
         }
 
-        boolean isMicActive() { return micActive; }
+        boolean isMicActive() { return voiceDictating; }
+
+        boolean toggleVoiceCtrlWin() {
+            if (voiceDictating) {
+                voiceDictating = false;
+                hub.sendSpecialKey("VOICE_CTRL_WIN_STOP");
+            } else {
+                voiceDictating = true;
+                hub.sendSpecialKey("VOICE_CTRL_WIN_START");
+            }
+            invalidate();
+            return voiceDictating;
+        }
 
         void setMicActive(boolean active, String appName) {
-            this.micActive = active;
+            this.micStreamLive = active;
             if (appName != null && appName.length() > 0) {
                 this.appLabel = appName;
             } else if (!active) {
@@ -1538,25 +1562,25 @@ public final class RemoteControlView extends LinearLayout {
             }
             if (!active) {
                 this.audioLevel = 0;
-                for (int i = 0; i < waveHist.length; i++) waveHist[i] = 0f;
+                for (int i = 0; i < WAVE_BARS; i++) waveIntHist[i] = 0;
             }
             invalidate();
         }
 
         void setLevel(int level) {
             int clamped = level < 0 ? 0 : (level > 100 ? 100 : level);
-            if (!micActive && clamped > 0) {
-                micActive = true;
+            if (!micStreamLive && clamped > 0) {
+                micStreamLive = true;
             }
-            if (!micActive) return;
+            if (!micStreamLive) return;
             this.audioLevel = (this.audioLevel + clamped * 3) / 4;
-            wavePhase++;
-            // Shift waveform history left and shape symmetric organic bars
-            for (int i = 0; i < waveHist.length - 1; i++) {
-                waveHist[i] = waveHist[i + 1] * 0.92f;
+            // Only animate waveform bars when actively dictating to keep Android 2.3.5 super light
+            if (!voiceDictating) return;
+            for (int i = 0; i < WAVE_BARS - 1; i++) {
+                waveIntHist[i] = (waveIntHist[i + 1] * 92) / 100;
             }
-            float base = Math.max(8f, this.audioLevel);
-            waveHist[waveHist.length - 1] = base;
+            int base = this.audioLevel < 8 ? 8 : this.audioLevel;
+            waveIntHist[WAVE_BARS - 1] = base;
             invalidate();
         }
 
@@ -1574,29 +1598,44 @@ public final class RemoteControlView extends LinearLayout {
             }
             iconFillPaint.setColor(col);
             iconStrokePaint.setColor(col);
-            // Mic capsule
             float mw = 4.2f * scale;
             float mh = 7.2f * scale;
             micHeadRect.set(cx - mw, cy - mh - 2f * scale, cx + mw, cy + 2.2f * scale);
             canvas.drawRoundRect(micHeadRect, mw, mw, iconFillPaint);
-            // U-bracket arc
             float aw = 7.2f * scale;
             micArcRect.set(cx - aw, cy - 4.2f * scale, cx + aw, cy + 5.6f * scale);
             canvas.drawArc(micArcRect, 0f, 180f, false, iconStrokePaint);
-            // Stem & base
             canvas.drawLine(cx, cy + 5.6f * scale, cx, cy + 9.6f * scale, iconStrokePaint);
             canvas.drawLine(cx - 4.8f * scale, cy + 9.6f * scale, cx + 4.8f * scale, cy + 9.6f * scale, iconStrokePaint);
         }
 
+        private void drawSingleWaveBar(Canvas canvas, int left, int topSlot, int right, int bottomSlot, int centerY, int maxH, int val) {
+            canvas.drawRect(left, topSlot, right, bottomSlot, barBgPaint);
+            int bh = (val * maxH) / 100;
+            if (bh < 4) bh = 4;
+            int half = bh >> 1;
+            Paint p;
+            if (val >= 72) p = barAmberPaint;
+            else if (val >= 38) p = barCyanPaint;
+            else p = barGreenPaint;
+            canvas.drawRect(left, centerY - half, right, centerY + half, p);
+        }
+
         @Override
         protected void onDraw(Canvas canvas) {
+            try {
+                drawPanelSafe(canvas);
+            } catch (Throwable ignored) {}
+        }
+
+        private void drawPanelSafe(Canvas canvas) {
             int w = getWidth();
             int h = getHeight();
             if (w <= 0 || h <= 0) return;
 
             panelRect.set(3f, 2f, w - 3f, h - 3f);
-            bgPaint.setColor(micActive ? 0xF2052721 : 0xE80C1728);
-            borderPaint.setColor(micActive ? 0xFF10B981 : 0xFF334155);
+            bgPaint.setColor(voiceDictating ? 0xF2052721 : 0xE80C1728);
+            borderPaint.setColor(voiceDictating ? 0xFF10B981 : (micStreamLive ? 0xFF1D4ED8 : 0xFF334155));
             canvas.drawRoundRect(panelRect, 14f, 14f, bgPaint);
             canvas.drawRoundRect(panelRect, 14f, 14f, borderPaint);
 
@@ -1607,42 +1646,39 @@ public final class RemoteControlView extends LinearLayout {
                 canvas.drawRoundRect(handleRect, 2f, 2f, handlePaint);
             }
 
-            // Sensitivity badge at top-right (tappable to adjust 1~5档 directly!)
             float badgeW = 54f;
             float badgeH = 20f;
             gainBadgeRect.set(w - badgeW - 9f, 9f, w - 9f, 9f + badgeH);
             canvas.drawRoundRect(gainBadgeRect, 8f, 8f, badgeBgPaint);
             canvas.drawText("敏 " + (micGainLevel + 1) + "档", gainBadgeRect.centerX(), gainBadgeRect.centerY() + 3.8f, badgeTxtPaint);
 
-            if (!micActive) {
+            if (!voiceDictating) {
                 float iconCx = 30f;
-                float iconCy = h * 0.52f;
+                float iconCy = h * 0.54f;
                 drawMicIcon(canvas, iconCx, iconCy, 1.0f, false);
 
                 titlePaint.setTextAlign(Paint.Align.LEFT);
                 titlePaint.setColor(0xFF34D399);
+                subPaint.setTextAlign(Paint.Align.LEFT);
+                subPaint.setColor(micStreamLive ? 0xFF60A5FA : 0xFF94A3B8);
                 float textX = 52f;
-                if (voiceZoneLocked) {
-                    canvas.drawText("语音控制 · 点击说话", textX, h * 0.52f + 5f, titlePaint);
-                } else {
-                    subPaint.setTextAlign(Paint.Align.LEFT);
-                    canvas.drawText("语音控制 · 点击说话", textX, h * 0.52f - 1f, titlePaint);
-                    canvas.drawText("拖动顶边可调高度", textX, h * 0.52f + 15f, subPaint);
-                }
+                canvas.drawText("语音控制 · 点击说话", textX, h * 0.50f, titlePaint);
+                String sub = micStreamLive ? "Ctrl+Win · 麦常驻(已预录1秒)" : "快捷令 Ctrl+Win · 点一下开/关";
+                canvas.drawText(sub, textX, h * 0.50f + 16f, subPaint);
                 return;
             }
 
-            // Active live voice mode: glowing mic icon + 16-bar real-time dynamic waveform + Stop button
+            // Active Ctrl+Win dictation mode
             float iconCx = 27f;
             float iconCy = h * 0.34f + 4f;
             drawMicIcon(canvas, iconCx, iconCy, 0.95f, true);
 
             titlePaint.setTextAlign(Paint.Align.LEFT);
             titlePaint.setColor(0xFF34D399);
-            canvas.drawText(appLabel, 48f, iconCy + 2f, titlePaint);
+            canvas.drawText("语音输入中 (Ctrl+Win)", 48f, iconCy + 2f, titlePaint);
             subPaint.setTextAlign(Paint.Align.LEFT);
             subPaint.setColor(0xFF6EE7B7);
-            canvas.drawText(audioLevel > 8 ? "正在收音 · 声波实时传输" : "已开麦 · 请直接说话", 48f, iconCy + 16f, subPaint);
+            canvas.drawText("已补录前1秒 · 再点一次停止", 48f, iconCy + 16f, subPaint);
 
             float stopW = Math.min(54f, w * 0.25f);
             float stopH = 28f;
@@ -1652,32 +1688,23 @@ public final class RemoteControlView extends LinearLayout {
             canvas.drawRoundRect(stopBtnRect, 9f, 9f, stopBgPaint);
             canvas.drawText("停止", stopBtnRect.centerX(), stopBtnRect.centerY() + 4.2f, stopTxtPaint);
 
-            // 16-bar symmetric real-time waveform visualizer
-            float waveLeft = 12f;
-            float waveRight = stopLeft - 8f;
-            float waveBottom = h - 9f;
-            float waveMaxH = Math.max(18f, Math.min(34f, h * 0.34f));
-            float waveCenterY = waveBottom - waveMaxH * 0.5f;
-            if (waveRight > waveLeft + 36f) {
-                int bars = waveHist.length;
-                float gap = 2.5f;
-                float bw = (waveRight - waveLeft - gap * (bars - 1)) / bars;
-                for (int i = 0; i < bars; i++) {
-                    float bx = waveLeft + i * (bw + gap);
-                    // Background slot
-                    barRect.set(bx, waveBottom - waveMaxH, bx + bw, waveBottom);
-                    canvas.drawRoundRect(barRect, 2.5f, 2.5f, barBgPaint);
-
-                    // Envelope curve so center bars rise higher like a pro equalizer
-                    float centerDist = Math.abs(i - (bars - 1) * 0.5f) / ((bars - 1) * 0.5f);
-                    float env = 1.0f - centerDist * 0.35f;
-                    float val = waveHist[i] * env;
-                    float bh = Math.max(4f, (val / 100f) * waveMaxH);
-                    barRect.set(bx, waveCenterY - bh * 0.5f, bx + bw, waveCenterY + bh * 0.5f);
-                    if (val >= 72f) barFgPaint.setColor(0xFFF59E0B);
-                    else if (val >= 38f) barFgPaint.setColor(0xFF22D3EE);
-                    else barFgPaint.setColor(0xFF10B981);
-                    canvas.drawRoundRect(barRect, 2.5f, 2.5f, barFgPaint);
+            // 12-bar pure-integer waveform visualizer (Dalvik 2.3.5 JIT safe)
+            int waveLeft = 12;
+            int waveRight = (int) (stopLeft - 8f);
+            int waveBottom = h - 9;
+            int waveMaxH = Math.max(16, Math.min(32, (h * 34) / 100));
+            int waveTop = waveBottom - waveMaxH;
+            int waveCenterY = waveBottom - (waveMaxH >> 1);
+            int availW = waveRight - waveLeft;
+            if (availW > 36) {
+                int gap = 3;
+                int bw = (availW - gap * (WAVE_BARS - 1)) / WAVE_BARS;
+                if (bw < 2) bw = 2;
+                int step = bw + gap;
+                for (int i = 0; i < WAVE_BARS; i++) {
+                    int bx = waveLeft + i * step;
+                    int val = (waveIntHist[i] * waveEnvPct[i]) / 100;
+                    drawSingleWaveBar(canvas, bx, waveTop, bx + bw, waveBottom, waveCenterY, waveMaxH, val);
                 }
             }
         }
@@ -1710,7 +1737,6 @@ public final class RemoteControlView extends LinearLayout {
                     return true;
                 }
                 if (act == MotionEvent.ACTION_UP) {
-                    // Tap on top-right sensitivity badge directly opens 1~5档 picker!
                     if (gainBadgeRect.contains(ev.getX(), ev.getY())) {
                         vibrateAction(false);
                         showMicGainPicker(false);
@@ -1721,15 +1747,8 @@ public final class RemoteControlView extends LinearLayout {
                         return true;
                     }
                     vibrateMs(VIBE_MS[vibeLevel]);
-                    if (micActive) {
-                        setMicActive(false, "");
-                        hub.sendMicStreamReq(false);
-                        controlPad.showActionPopup("停止语音");
-                    } else {
-                        setMicActive(true, "语音收音");
-                        hub.sendMicStreamReq(true);
-                        controlPad.showActionPopup("开启语音");
-                    }
+                    boolean nowDict = toggleVoiceCtrlWin();
+                    controlPad.showActionPopup(nowDict ? "开始语音 (Ctrl+Win)" : "停止语音 (Ctrl+Win)");
                 }
                 return true;
             }

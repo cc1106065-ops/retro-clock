@@ -1,4 +1,4 @@
-name: Build RetroClock v3.2.3 Android 2.3.5 APK
+name: Build RetroClock v3.2.4 Android 2.3.5 APK
 
 on:
   push:
@@ -64,33 +64,33 @@ jobs:
             --v2-signing-enabled false \
             --v3-signing-enabled false \
             --v4-signing-enabled false \
-            --out build/RetroClock_Android2.3_v3.2.3.apk \
+            --out build/RetroClock_Android2.3_v3.2.4.apk \
             build/apk/aligned.apk
 
-          "$BUILD_TOOLS/apksigner" verify --min-sdk-version 9 --verbose build/RetroClock_Android2.3_v3.2.3.apk
+          "$BUILD_TOOLS/apksigner" verify --min-sdk-version 9 --verbose build/RetroClock_Android2.3_v3.2.4.apk
 
           cat > build/version.json << 'EOF'
           {
             "versionCode": 21,
-            "versionName": "3.2.3",
-            "apkUrl": "https://github.com/cc1106065-ops/retro-clock/releases/download/v3.2.3/RetroClock_Android2.3_v3.2.3.apk"
+            "versionName": "3.2.4",
+            "apkUrl": "https://github.com/cc1106065-ops/retro-clock/releases/download/v3.2.4/RetroClock_Android2.3_v3.2.4.apk"
           }
           EOF
-          cp build/RetroClock_Android2.3_v3.2.3.apk build/RetroClock-Android2.3.apk
-          ls -lh build/RetroClock_Android2.3_v3.2.3.apk build/RetroClock-Android2.3.apk build/version.json
+          cp build/RetroClock_Android2.3_v3.2.4.apk build/RetroClock-Android2.3.apk
+          ls -lh build/RetroClock_Android2.3_v3.2.4.apk build/RetroClock-Android2.3.apk build/version.json
 
-      - name: Publish GitHub Release v3.2.3
+      - name: Publish GitHub Release v3.2.4
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.2.3
-          name: 极速远控·兼容版 v3.2.3 (悬浮小圆点10秒自动收起 + 左侧滑选双震感 + 720P双指缩放)
+          tag_name: v3.2.4
+          name: 极速远控·兼容版 v3.2.4 (悬浮小圆点10秒自动收起 + 左侧滑选双震感 + 720P双指缩放)
           body: |
             - 顶栏全面释放小屏空间：改为可上下拖动的悬浮小圆点，点击展开「时钟/远控/控屏/工具」，选完即收或 10 秒自动折叠
             - 左侧三键滑动选择+松手确认+滑出取消，设置页支持独立调节【确认震感】与【滑动切换震感】
             - 向日葵投屏支持 240P / 360P / 720P 三档切换 + 双指同时放大缩小与拖动 + 放大后单指滑屏 + 一键 1.0x 复原
             - 移除底部无联想原生输入框，顶栏新增实时「查更新」无线更新按钮
           files: |
-            build/RetroClock_Android2.3_v3.2.3.apk
+            build/RetroClock_Android2.3_v3.2.4.apk
             build/RetroClock-Android2.3.apk
             build/version.json
           make_latest: true
