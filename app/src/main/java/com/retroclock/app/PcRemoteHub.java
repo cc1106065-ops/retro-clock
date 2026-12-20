@@ -438,7 +438,7 @@ public final class PcRemoteHub {
             hello.put("device", Build.MODEL != null ? Build.MODEL : "Android2.3");
             hello.put("port", TCP_PORT);
             hello.put("legacy_ota", true);
-            hello.put("verCode", 28);
+            hello.put("verCode", 29);
             hello.put("httpPort", LanStatusServer.HTTP_PORT);
             sendLineToSession(session, hello.toString());
 
@@ -820,7 +820,7 @@ public final class PcRemoteHub {
     }
 
     public void requestOtaCheck(boolean autoPush) {
-        broadcastLine("{\"type\":\"legacy_ota_check\",\"verCode\":28,\"httpPort\":" + LanStatusServer.HTTP_PORT + ",\"push\":" + autoPush + "}");
+        broadcastLine("{\"type\":\"legacy_ota_check\",\"verCode\":29,\"httpPort\":" + LanStatusServer.HTTP_PORT + ",\"push\":" + autoPush + "}");
     }
 
     public void requestProfileSync() {

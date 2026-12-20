@@ -37,7 +37,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.2.10";
+    private static final String APP_VER_NAME = "v3.2.11";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -1501,6 +1501,7 @@ public final class RemoteControlView extends LinearLayout {
         private boolean longTriggered = false;
         private boolean padTouchSent = false;
         private long lastTapTime = 0L;
+        private long lastDoubleTapTime = 0L;
 
         private final Runnable pendingSingleTap = new Runnable() {
             @Override
@@ -1515,6 +1516,7 @@ public final class RemoteControlView extends LinearLayout {
                 if (!moved) {
                     longTriggered = true;
                     lastTapTime = 0L;
+                    lastDoubleTapTime = 0L;
                     handler.removeCallbacks(pendingSingleTap);
                     executeCommand(longPressCode, true);
                     Toast.makeText(ctx, "已执行长按: " + shortForCode(longPressCode), Toast.LENGTH_SHORT).show();
@@ -1654,6 +1656,7 @@ public final class RemoteControlView extends LinearLayout {
                 lastY = y;
                 if (!moved && (Math.abs(x - downX) > 18f || Math.abs(y - downY) > 18f)) {
                     moved = true;
+                    lastDoubleTapTime = 0L;
                     handler.removeCallbacks(longPressAction);
                     handler.removeCallbacks(pendingSingleTap);
                     if (!padTouchSent) {
@@ -1684,11 +1687,18 @@ public final class RemoteControlView extends LinearLayout {
                 }
                 if (action == MotionEvent.ACTION_UP && !moved && !longTriggered) {
                     long now = SystemClock.uptimeMillis();
-                    if (now - lastTapTime < 340L) {
+                    if (lastDoubleTapTime > 0L && (now - lastDoubleTapTime) <= 1000L) {
+                        lastDoubleTapTime = 0L;
                         lastTapTime = 0L;
+                        handler.removeCallbacks(pendingSingleTap);
+                        executeCommand("ENTER", false);
+                    } else if (now - lastTapTime < 340L) {
+                        lastTapTime = 0L;
+                        lastDoubleTapTime = now;
                         handler.removeCallbacks(pendingSingleTap);
                         executeCommand(doubleTapCode, false);
                     } else {
+                        lastDoubleTapTime = 0L;
                         lastTapTime = now;
                         handler.removeCallbacks(pendingSingleTap);
                         handler.postDelayed(pendingSingleTap, 320L);
