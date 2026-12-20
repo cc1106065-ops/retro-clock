@@ -32,7 +32,7 @@ import org.json.JSONObject;
  */
 public final class RemoteControlView extends LinearLayout {
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v2.6.0";
+    private static final String APP_VER_NAME = "v2.7.0";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -82,6 +82,10 @@ public final class RemoteControlView extends LinearLayout {
     private String longPressCode;
     private int vibeLevel;      // default 2 = 中等 (36ms)
     private int slideVibeLevel; // default 2 = 轻柔 (18ms)
+
+    // Battery runtime estimation state (passive HUD drawn on right pad)
+    private int batStartPct = -1;
+    private long batStartMs = 0L;
 
     public RemoteControlView(final Context context, final PcRemoteHub hub) {
         super(context);
@@ -397,6 +401,51 @@ public final class RemoteControlView extends LinearLayout {
         return 0xFF1E293B;
     }
 
+    public void updateBatteryStatus(int pct, boolean charging, boolean full, float tempC) {
+        if (pct < 0) return;
+        long now = SystemClock.uptimeMillis();
+        String hudText;
+        int hudColor;
+        if (full || (charging && pct >= 100)) {
+            batStartPct = -1;
+            batStartMs = 0L;
+            hudText = "电量 100% · 已充满";
+            hudColor = 0xFF34D399;
+        } else if (charging) {
+            batStartPct = -1;
+            batStartMs = 0L;
+            int remMins = Math.max(5, Math.round((100 - pct) * 1.4f));
+            hudText = "充电中 " + pct + "% · 约" + formatDuration(remMins) + "充满";
+            hudColor = 0xFF34D399;
+        } else {
+            if (batStartPct < 0 || pct > batStartPct) {
+                batStartPct = pct;
+                batStartMs = now;
+            }
+            float minsPerPct = 2.7f; // baseline ~4.5h screen-on Wi-Fi remote for A278t
+            int dropped = batStartPct - pct;
+            long elapsedMs = now - batStartMs;
+            if (dropped >= 2 && elapsedMs >= 180000L) {
+                float observed = (elapsedMs / 60000f) / (float) dropped;
+                if (observed < 0.6f) observed = 0.6f;
+                if (observed > 12.0f) observed = 12.0f;
+                minsPerPct = observed * 0.7f + minsPerPct * 0.3f;
+            }
+            int estMins = Math.max(1, Math.round(pct * minsPerPct));
+            hudText = "电量 " + pct + "% · 预计还能用 " + formatDuration(estMins);
+            hudColor = pct <= 15 ? 0xFFF87171 : (pct <= 30 ? 0xFFFBBF24 : 0xFF64748B);
+        }
+        controlPad.setBatteryHud(hudText, hudColor);
+    }
+
+    private static String formatDuration(int totalMins) {
+        if (totalMins < 60) return totalMins + "分钟";
+        int h = totalMins / 60;
+        int m = totalMins % 60;
+        if (m == 0) return h + "小时";
+        return h + "小时" + m + "分";
+    }
+
     public void refreshStatus() {
         if (hub.isConnected()) {
             lblStatusLine.setText("● 已连 " + hub.getConnectedPcIp() + " · " + APP_VER_NAME);
@@ -622,6 +671,9 @@ public final class RemoteControlView extends LinearLayout {
 
         private boolean scrollMode = true;
         private boolean hasSelection = false;
+        private String batteryHudText = "电量读取中...";
+        private int batteryHudColor = 0xFF64748B;
+        private final Paint batPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private float downX = 0f;
         private float downY = 0f;
         private float lastX = 0f;
@@ -661,6 +713,14 @@ public final class RemoteControlView extends LinearLayout {
             titlePaint.setTextSize(14f);
             subPaint.setTextAlign(Paint.Align.CENTER);
             subPaint.setTextSize(11f);
+            batPaint.setTextAlign(Paint.Align.CENTER);
+            batPaint.setTextSize(10.5f);
+        }
+
+        void setBatteryHud(String text, int color) {
+            this.batteryHudText = text;
+            this.batteryHudColor = color;
+            invalidate();
         }
 
         void setScrollMode(boolean scroll) {
@@ -690,6 +750,10 @@ public final class RemoteControlView extends LinearLayout {
             canvas.drawText("单:" + sLbl + " · 双:" + shortForCode(doubleTapCode) + " · 长:" + shortForCode(longPressCode), cx, cy + 22f, subPaint);
             canvas.drawText("左侧可上下滑选·松手确认", cx, cy + 42f, subPaint);
             canvas.drawText("点顶部【设置】调滑动/确认震感", cx, cy + 60f, subPaint);
+
+            // Non-clickable passive battery runtime watermark pinned at bottom of right control card
+            batPaint.setColor(batteryHudColor);
+            canvas.drawText(batteryHudText, cx, getHeight() - 12f, batPaint);
         }
 
         @Override

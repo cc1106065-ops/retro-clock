@@ -29,7 +29,7 @@ import android.widget.Toast;
 import java.io.File;
 
 /**
- * RetroClock + PC Remote Control v2.6.0 for Android 2.3.5 (API 10 / Lenovo A278t)
+ * RetroClock + PC Remote Control v2.7.0 for Android 2.3.5 (API 10 / Lenovo A278t)
  * - Full-screen content with collapsible Floating Mini-Menu Dot (tap to open top menu, tap again or wait 10s to auto-collapse!)
  * - Floating dot can also be dragged vertically so it never blocks any control on a small 3.5" screen.
  */
@@ -101,8 +101,14 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
             int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
             int temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+            int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
             int pct = (level >= 0 && scale > 0) ? (level * 100 / scale) : -1;
+            boolean charging = (status == BatteryManager.BATTERY_STATUS_CHARGING);
+            boolean full = (status == BatteryManager.BATTERY_STATUS_FULL);
             clockView.setBatteryInfo(pct, temp / 10f);
+            if (remoteView != null) {
+                remoteView.updateBatteryStatus(pct, charging, full, temp / 10f);
+            }
         }
     };
 
