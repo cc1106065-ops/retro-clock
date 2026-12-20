@@ -6,16 +6,18 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
-import android.os.BatteryManager;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Bundle;
-import java.io.File;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -24,12 +26,12 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+
 /**
- * RetroClock + PC Remote Control v2.0.0 for Android 2.3.5 (API 10 / Lenovo A278t)
- * 3-in-1 Ultra-Light Pure Java APK:
- *  Tab 0: Flip Clock + Meditation Timer + LAN Status Screen (port 8765)
- *  Tab 1: Touchpad + Real-time IME + Macro Keys (PocketHubInput v1.9.0 TCP 8099)
- *  Tab 2: Sunflower Real-time Screen Control (PocketHubInput v1.9.0 TCP 8100 RGB_565)
+ * RetroClock + PC Remote Control v2.6.0 for Android 2.3.5 (API 10 / Lenovo A278t)
+ * - Full-screen content with collapsible Floating Mini-Menu Dot (tap to open top menu, tap again or wait 10s to auto-collapse!)
+ * - Floating dot can also be dragged vertically so it never blocks any control on a small 3.5" screen.
  */
 public final class MainActivity extends Activity implements PcRemoteHub.StatusListener {
     private static final int TAB_CLOCK = 0;
@@ -37,6 +39,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     private static final int TAB_SUNFLOWER = 2;
     private static final int TAB_TOOLBOX = 3;
 
+    private static final long MENU_AUTO_HIDE_MS = 10000L;
     private static final int[] MEDITATION_PRESETS = { 5, 10, 15, 25, 45 };
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -50,6 +53,11 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     private ToolboxView toolboxView;
     private FrameLayout contentFrame;
 
+    private LinearLayout topBar;
+    private FloatingMenuDotView floatingDot;
+    private FrameLayout.LayoutParams dotLp;
+    private boolean menuExpanded = false;
+
     private Button btnTabClock;
     private Button btnTabTouchpad;
     private Button btnTabSunflower;
@@ -62,6 +70,13 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     private long meditationEndMs = 0L;
     private boolean landscapeMode = false;
     private float currentBrightness = 0.6f;
+
+    private final Runnable autoHideMenuRunnable = new Runnable() {
+        @Override
+        public void run() {
+            setMenuExpanded(false);
+        }
+    };
 
     private final Runnable tickRunnable = new Runnable() {
         @Override
@@ -157,58 +172,13 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         });
         lanServer.start();
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        // Full-screen FrameLayout root so content gets 100% height when menu is collapsed
+        FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF090E1A);
 
-        // Top compact 3-tab bar + live PC status dot
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(0xFF111827);
-        topBar.setPadding(4, 3, 4, 3);
-
-        lblConnDot = new TextView(this);
-        lblConnDot.setText("○");
-        lblConnDot.setTextColor(0xFFFBBF24);
-        lblConnDot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        lblConnDot.setPadding(4, 0, 6, 0);
-        topBar.addView(lblConnDot);
-
-        btnTabClock = makeTabBtn("时钟");
-        btnTabClock.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) { switchTab(TAB_CLOCK); }
-        });
-        topBar.addView(btnTabClock, tabLp());
-
-        btnTabTouchpad = makeTabBtn("远控");
-        btnTabTouchpad.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) { switchTab(TAB_TOUCHPAD); }
-        });
-        topBar.addView(btnTabTouchpad, tabLp());
-
-        btnTabSunflower = makeTabBtn("控屏");
-        btnTabSunflower.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) { switchTab(TAB_SUNFLOWER); }
-        });
-        topBar.addView(btnTabSunflower, tabLp());
-
-        btnTabToolbox = makeTabBtn("工具");
-        btnTabToolbox.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) { switchTab(TAB_TOOLBOX); }
-        });
-        topBar.addView(btnTabToolbox, tabLp());
-
-        root.addView(topBar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
         contentFrame = new FrameLayout(this);
-        root.addView(contentFrame, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(contentFrame, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         // 1. Flip Clock container
         clockContainer = new LinearLayout(this);
@@ -280,7 +250,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         clockContainer.addView(clockBar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        // 2. Touchpad + IME Remote Control view
+        // 2. Remote Control view
         remoteView = new RemoteControlView(this, remoteHub);
 
         // 3. Sunflower Screen Control view
@@ -291,6 +261,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             }
         });
 
+        // 4. Toolbox view
         toolboxView = new ToolboxView(this, remoteHub);
         remoteHub.setToolboxListener(new PcRemoteHub.ToolboxListener() {
             @Override
@@ -308,12 +279,104 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         contentFrame.addView(sunflowerView);
         contentFrame.addView(toolboxView);
 
+        // Collapsible Floating Top Menu Bar (auto-hides after 10s or when tapped again)
+        topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackgroundColor(0xEE111827);
+        topBar.setPadding(4, 4, 4, 4);
+
+        lblConnDot = new TextView(this);
+        lblConnDot.setText("○");
+        lblConnDot.setTextColor(0xFFFBBF24);
+        lblConnDot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        lblConnDot.setPadding(3, 0, 4, 0);
+        topBar.addView(lblConnDot);
+
+        btnTabClock = makeTabBtn("时钟");
+        btnTabClock.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                switchTab(TAB_CLOCK);
+                setMenuExpanded(false);
+            }
+        });
+        topBar.addView(btnTabClock, tabLp());
+
+        btnTabTouchpad = makeTabBtn("远控");
+        btnTabTouchpad.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                switchTab(TAB_TOUCHPAD);
+                setMenuExpanded(false);
+            }
+        });
+        topBar.addView(btnTabTouchpad, tabLp());
+
+        btnTabSunflower = makeTabBtn("控屏");
+        btnTabSunflower.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                switchTab(TAB_SUNFLOWER);
+                setMenuExpanded(false);
+            }
+        });
+        topBar.addView(btnTabSunflower, tabLp());
+
+        btnTabToolbox = makeTabBtn("工具");
+        btnTabToolbox.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                switchTab(TAB_TOOLBOX);
+                setMenuExpanded(false);
+            }
+        });
+        topBar.addView(btnTabToolbox, tabLp());
+
+        Button btnCloseMenu = makeTabBtn("×");
+        btnCloseMenu.setBackgroundColor(0xFF334155);
+        btnCloseMenu.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setMenuExpanded(false);
+            }
+        });
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(34, LinearLayout.LayoutParams.WRAP_CONTENT);
+        closeLp.leftMargin = 2;
+        topBar.addView(btnCloseMenu, closeLp);
+
+        FrameLayout.LayoutParams topBarLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        root.addView(topBar, topBarLp);
+
+        // Draggable Floating Round Menu Dot (tap to toggle menu; drag vertically to reposition)
+        floatingDot = new FloatingMenuDotView(this);
+        dotLp = new FrameLayout.LayoutParams(34, 34, Gravity.TOP | Gravity.RIGHT);
+        dotLp.topMargin = 54;
+        dotLp.rightMargin = 6;
+        root.addView(floatingDot, dotLp);
+
         setContentView(root);
         switchTab(TAB_TOUCHPAD);
         onRemoteStatusChanged();
 
+        // Start expanded for 10 seconds on launch so user sees all tabs, then auto-collapse to the floating dot
+        setMenuExpanded(true);
+
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         uiHandler.post(tickRunnable);
+    }
+
+    private void setMenuExpanded(boolean expand) {
+        menuExpanded = expand;
+        uiHandler.removeCallbacks(autoHideMenuRunnable);
+        topBar.setVisibility(expand ? View.VISIBLE : View.GONE);
+        if (floatingDot != null) {
+            floatingDot.invalidate();
+        }
+        if (expand) {
+            uiHandler.postDelayed(autoHideMenuRunnable, MENU_AUTO_HIDE_MS);
+        }
     }
 
     private void switchTab(int tab) {
@@ -373,6 +436,9 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             lblConnDot.setText("○");
             lblConnDot.setTextColor(0xFFFBBF24);
         }
+        if (floatingDot != null) {
+            floatingDot.invalidate();
+        }
         remoteView.refreshStatus();
     }
 
@@ -392,6 +458,8 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         b.setPadding(2, 7, 2, 7);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
         return b;
     }
 
@@ -411,9 +479,88 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     protected void onDestroy() {
         super.onDestroy();
         uiHandler.removeCallbacks(tickRunnable);
+        uiHandler.removeCallbacks(autoHideMenuRunnable);
         try { unregisterReceiver(batteryReceiver); } catch (Throwable ignored) {}
         if (sunflowerView != null) sunflowerView.stopStreaming();
         if (remoteHub != null) remoteHub.stop();
         if (lanServer != null) lanServer.stop();
+    }
+
+    /**
+     * Compact semi-transparent floating circular menu dot:
+     * - Tap to expand/collapse top menu (auto-collapses after 10s)
+     * - Drag vertically along right edge to move out of the way
+     */
+    private final class FloatingMenuDotView extends View {
+        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float downRawY = 0f;
+        private int startTopMargin = 0;
+        private boolean dragging = false;
+
+        FloatingMenuDotView(Context ctx) {
+            super(ctx);
+            bgPaint.setStyle(Paint.Style.FILL);
+            ringPaint.setStyle(Paint.Style.STROKE);
+            ringPaint.setStrokeWidth(2f);
+            linePaint.setStyle(Paint.Style.STROKE);
+            linePaint.setStrokeWidth(2f);
+            linePaint.setColor(0xFFF8FAFC);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float cx = getWidth() * 0.5f;
+            float cy = getHeight() * 0.5f;
+            float r = Math.min(cx, cy) - 2f;
+            bgPaint.setColor(menuExpanded ? 0xDD0284C7 : 0xAA0F172A);
+            canvas.drawCircle(cx, cy, r, bgPaint);
+
+            ringPaint.setColor(remoteHub.isConnected() ? 0xFF34D399 : 0xFFFBBF24);
+            canvas.drawCircle(cx, cy, r, ringPaint);
+
+            if (menuExpanded) {
+                // Draw tiny "×"
+                canvas.drawLine(cx - 5f, cy - 5f, cx + 5f, cy + 5f, linePaint);
+                canvas.drawLine(cx + 5f, cy - 5f, cx - 5f, cy + 5f, linePaint);
+            } else {
+                // Draw 3 compact menu bars "≡"
+                canvas.drawLine(cx - 6f, cy - 4.5f, cx + 6f, cy - 4.5f, linePaint);
+                canvas.drawLine(cx - 6f, cy, cx + 6f, cy, linePaint);
+                canvas.drawLine(cx - 6f, cy + 4.5f, cx + 6f, cy + 4.5f, linePaint);
+            }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            int action = event.getAction() & MotionEvent.ACTION_MASK;
+            if (action == MotionEvent.ACTION_DOWN) {
+                downRawY = event.getRawY();
+                startTopMargin = dotLp.topMargin;
+                dragging = false;
+                return true;
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                float dy = event.getRawY() - downRawY;
+                if (!dragging && Math.abs(dy) > 10f) {
+                    dragging = true;
+                }
+                if (dragging) {
+                    int parentH = ((View) getParent()).getHeight();
+                    int nextTop = startTopMargin + Math.round(dy);
+                    if (nextTop < 4) nextTop = 4;
+                    if (parentH > 60 && nextTop > parentH - 42) nextTop = parentH - 42;
+                    dotLp.topMargin = nextTop;
+                    setLayoutParams(dotLp);
+                }
+                return true;
+            } else if (action == MotionEvent.ACTION_UP) {
+                if (!dragging) {
+                    setMenuExpanded(!menuExpanded);
+                }
+                return true;
+            }
+            return super.onTouchEvent(event);
+        }
     }
 }
