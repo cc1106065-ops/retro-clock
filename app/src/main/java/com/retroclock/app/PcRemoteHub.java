@@ -64,6 +64,10 @@ public final class PcRemoteHub {
         void onOtaStatus(boolean ok, boolean hasUpdate, String latestName, boolean pushing, String msg);
     }
 
+    public interface VoiceResultListener {
+        void onVoiceResult(boolean ok, String text);
+    }
+
     private static final class ClientSession {
         final Socket socket;
         final String remoteIp;
@@ -109,6 +113,8 @@ public final class PcRemoteHub {
     public void setToolboxListener(ToolboxListener listener) { this.toolboxListener = listener; }
     private volatile OtaStatusListener otaStatusListener = null;
     public void setOtaStatusListener(OtaStatusListener listener) { this.otaStatusListener = listener; }
+    private volatile VoiceResultListener voiceResultListener = null;
+    public void setVoiceResultListener(VoiceResultListener listener) { this.voiceResultListener = listener; }
 
     public PcRemoteHub(Context ctx) {
         this.appContext = ctx != null ? ctx.getApplicationContext() : null;
@@ -325,7 +331,7 @@ public final class PcRemoteHub {
             hello.put("device", Build.MODEL != null ? Build.MODEL : "Android2.3");
             hello.put("port", TCP_PORT);
             hello.put("legacy_ota", true);
-            hello.put("verCode", 12);
+            hello.put("verCode", 13);
             hello.put("httpPort", LanStatusServer.HTTP_PORT);
             sendLineToSession(session, hello.toString());
 
@@ -369,6 +375,19 @@ public final class PcRemoteHub {
                                         mainHandler.post(new Runnable() {
                                             @Override
                                             public void run() { tl.onPcStats(cpu, ram); }
+                                        });
+                                    }
+                                } catch (Throwable ignored) {}
+                            } else if (line.indexOf("\"voice_result\"") >= 0) {
+                                try {
+                                    JSONObject obj = new JSONObject(line);
+                                    final boolean ok = obj.optBoolean("ok", false);
+                                    final String txt = obj.optString("text", "");
+                                    final VoiceResultListener vl = voiceResultListener;
+                                    if (vl != null) {
+                                        mainHandler.post(new Runnable() {
+                                            @Override
+                                            public void run() { vl.onVoiceResult(ok, txt); }
                                         });
                                     }
                                 } catch (Throwable ignored) {}
@@ -603,11 +622,19 @@ public final class PcRemoteHub {
     }
 
     public void requestOtaCheck(boolean autoPush) {
-        broadcastLine("{\"type\":\"legacy_ota_check\",\"verCode\":12,\"httpPort\":" + LanStatusServer.HTTP_PORT + ",\"push\":" + autoPush + "}");
+        broadcastLine("{\"type\":\"legacy_ota_check\",\"verCode\":13,\"httpPort\":" + LanStatusServer.HTTP_PORT + ",\"push\":" + autoPush + "}");
     }
 
     public void requestProfileSync() {
         broadcastLine("{\"type\":\"profile_pull\",\"since\":0}");
+    }
+
+    public void sendVoiceWav(byte[] wavBytes) {
+        if (wavBytes == null || wavBytes.length < 44) return;
+        try {
+            String b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP);
+            broadcastLine("{\"type\":\"voice_wav\",\"b64\":\"" + b64 + "\"}");
+        } catch (Throwable ignored) {}
     }
 
     public void sendPasteText(String text) {
