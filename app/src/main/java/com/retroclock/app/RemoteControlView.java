@@ -37,7 +37,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.2.9";
+    private static final String APP_VER_NAME = "v3.2.10";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -772,7 +772,7 @@ public final class RemoteControlView extends LinearLayout {
                     }
                 }
             } else if (type == Sensor.TYPE_ACCELEROMETER && ev.values.length >= 3) {
-                if (now - lastAccelProcMs < 110L) return;
+                if (now - lastAccelProcMs < 160L) return;
                 lastAccelProcMs = now;
                 float ax = ev.values[0];
                 float ay = ev.values[1];
@@ -837,10 +837,10 @@ public final class RemoteControlView extends LinearLayout {
                 // 3. Deliberate hard shake detection
                 if (!faceDownActive) {
                     if (shakeTouchpadEnabled || !"OFF".equals(sensorShakeAction)) {
-                        double gForce = Math.sqrt(ax * ax + ay * ay + az * az) / 9.81d;
+                        float magSq = ax * ax + ay * ay + az * az;
                         if (shakeTouchpadEnabled) {
-                            double thr = SHAKE_TP_G[shakeTouchpadLevel];
-                            if (gForce >= thr && (now - lastShakeTouchpadMs) > 1100) {
+                            float thrMs2 = (float) (SHAKE_TP_G[shakeTouchpadLevel] * 9.81d);
+                            if (magSq >= (thrMs2 * thrMs2) && (now - lastShakeTouchpadMs) > 1100) {
                                 lastShakeTouchpadMs = now;
                                 post(new Runnable() {
                                     @Override
@@ -854,7 +854,7 @@ public final class RemoteControlView extends LinearLayout {
                                     }
                                 });
                             }
-                        } else if (gForce >= 2.35d && (now - lastShakeTriggerMs) > 1200) {
+                        } else if (magSq >= (23.05f * 23.05f) && (now - lastShakeTriggerMs) > 1200) {
                             lastShakeTriggerMs = now;
                             executeSensorAction("甩动", sensorShakeAction);
                         }
@@ -1488,7 +1488,7 @@ public final class RemoteControlView extends LinearLayout {
                         invalidate();
                     }
                 }
-                handler.postDelayed(this, 1000L);
+                handler.postDelayed(this, 2000L);
             }
         };
 

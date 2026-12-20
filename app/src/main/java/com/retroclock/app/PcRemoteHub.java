@@ -31,8 +31,7 @@ import java.net.Socket;
 import java.util.Enumeration;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -93,8 +92,18 @@ public final class PcRemoteHub {
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final CopyOnWriteArrayList<ClientSession> clients = new CopyOnWriteArrayList<ClientSession>();
     private final CopyOnWriteArrayList<StatusListener> statusListeners = new CopyOnWriteArrayList<StatusListener>();
-    private final ExecutorService sendExecutor = Executors.newSingleThreadExecutor();
+    private final LinkedBlockingQueue<String> sendQueue = new LinkedBlockingQueue<String>(64);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable notifyStatusRunnable = new Runnable() {
+        @Override
+        public void run() {
+            for (int i = 0; i < statusListeners.size(); i++) {
+                try {
+                    statusListeners.get(i).onRemoteStatusChanged();
+                } catch (Throwable ignored) {}
+            }
+        }
+    };
 
     private WifiManager.MulticastLock multicastLock;
     private ServerSocket ctrlServer;
@@ -123,7 +132,7 @@ public final class PcRemoteHub {
         long sent = lastPingSentMs;
         long recv = lastPongRecvMs;
         long now = System.currentTimeMillis();
-        if (sent > recv && (now - sent) >= 1000L) {
+        if (sent > recv && (now - sent) >= 3000L) {
             long stalled = now - sent;
             return stalled > 9999L ? 9999L : stalled;
         }
@@ -214,17 +223,8 @@ public final class PcRemoteHub {
     }
 
     private void notifyStatus() {
-        mainHandler.post(new Runnable() {
-            @Override
-            public void run() {
-                for (int i = 0; i < statusListeners.size(); i++) {
-                    try {
-                        statusListeners.get(i).onRemoteStatusChanged();
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }
-        });
+        mainHandler.removeCallbacks(notifyStatusRunnable);
+        mainHandler.post(notifyStatusRunnable);
     }
 
     public static String getLocalIpAddress() {
@@ -317,6 +317,13 @@ public final class PcRemoteHub {
         streamThread.setDaemon(true);
         streamThread.start();
 
+        Thread sendThread = new Thread(new Runnable() {
+            @Override
+            public void run() { runSendLoop(); }
+        }, "RetroRemote-Send");
+        sendThread.setDaemon(true);
+        sendThread.start();
+
         Thread micThread = new Thread(new Runnable() {
             @Override
             public void run() { runMicStreamServer(); }
@@ -340,6 +347,8 @@ public final class PcRemoteHub {
             try { clients.get(i).socket.close(); } catch (Throwable ignored) {}
         }
         clients.clear();
+        sendQueue.clear();
+        sendQueue.offer("__STOP__");
     }
 
     // Actively broadcast our IP every 2s when disconnected so PocketHubInput v1.9.0 connects immediately
@@ -379,23 +388,30 @@ public final class PcRemoteHub {
     }
 
     private void runControlServer() {
-        try {
-            ServerSocket ss = new ServerSocket();
-            ss.setReuseAddress(true);
-            ss.bind(new InetSocketAddress(TCP_PORT));
-            ctrlServer = ss;
-            while (running.get()) {
-                Socket sock = null;
-                try {
-                    sock = ss.accept();
-                } catch (Throwable t) {
-                    break;
+        while (running.get()) {
+            ServerSocket ss = null;
+            try {
+                ss = new ServerSocket();
+                ss.setReuseAddress(true);
+                ss.bind(new InetSocketAddress(TCP_PORT));
+                ctrlServer = ss;
+                while (running.get()) {
+                    Socket sock = null;
+                    try {
+                        sock = ss.accept();
+                    } catch (Throwable t) {
+                        break;
+                    }
+                    if (sock != null) {
+                        handleNewControlClient(sock);
+                    }
                 }
-                if (sock != null) {
-                    handleNewControlClient(sock);
-                }
+            } catch (Throwable ignored) {
+                try { Thread.sleep(1500L); } catch (Throwable ignored2) {}
+            } finally {
+                try { if (ss != null) ss.close(); } catch (Throwable ignored) {}
+                if (ctrlServer == ss) ctrlServer = null;
             }
-        } catch (Throwable ignored) {
         }
     }
 
@@ -405,6 +421,14 @@ public final class PcRemoteHub {
             sock.setSoTimeout(15000);
             String ip = sock.getInetAddress() != null ? sock.getInetAddress().getHostAddress() : "PC";
             BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(sock.getOutputStream(), "UTF-8"));
+            // Close stale duplicate session from same IP to prevent socket/thread buildup
+            for (ClientSession old : clients) {
+                if (old != null && ip.equals(old.remoteIp)) {
+                    if (clients.remove(old)) {
+                        try { old.socket.close(); } catch (Throwable ignored) {}
+                    }
+                }
+            }
             final ClientSession session = new ClientSession(sock, ip, writer);
             clients.add(session);
             notifyStatus();
@@ -414,7 +438,7 @@ public final class PcRemoteHub {
             hello.put("device", Build.MODEL != null ? Build.MODEL : "Android2.3");
             hello.put("port", TCP_PORT);
             hello.put("legacy_ota", true);
-            hello.put("verCode", 16);
+            hello.put("verCode", 28);
             hello.put("httpPort", LanStatusServer.HTTP_PORT);
             sendLineToSession(session, hello.toString());
 
@@ -624,11 +648,11 @@ public final class PcRemoteHub {
 
     private void runHeartbeatLoop() {
         while (running.get()) {
-            try { Thread.sleep(1000L); } catch (Throwable ignored) {}
+            try { Thread.sleep(2500L); } catch (Throwable ignored) {}
             if (!running.get()) break;
             if (!clients.isEmpty()) {
                 long now = System.currentTimeMillis();
-                if (lastPingSentMs > lastPongRecvMs && (now - lastPingSentMs) >= 1000L) {
+                if (lastPingSentMs > lastPongRecvMs && (now - lastPingSentMs) >= 3000L) {
                     long stalled = now - lastPingSentMs;
                     lastRttMs = stalled > 9999L ? 9999L : stalled;
                 }
@@ -649,11 +673,17 @@ public final class PcRemoteHub {
                 int rport = sp.getInt("last_pc_rport", 8098);
                 if (pcIp == null || pcIp.length() == 0 || "127.0.0.1".equals(pcIp)) continue;
                 Socket sock = new Socket();
-                sock.connect(new InetSocketAddress(pcIp, rport), 1800);
-                if (clients.isEmpty()) {
-                    handleNewControlClient(sock);
-                } else {
-                    try { sock.close(); } catch (Throwable ignored) {}
+                boolean handedOff = false;
+                try {
+                    sock.connect(new InetSocketAddress(pcIp, rport), 1800);
+                    if (clients.isEmpty()) {
+                        handedOff = true;
+                        handleNewControlClient(sock);
+                    }
+                } finally {
+                    if (!handedOff) {
+                        try { sock.close(); } catch (Throwable ignored) {}
+                    }
                 }
             } catch (Throwable ignored) {}
         }
@@ -701,46 +731,46 @@ public final class PcRemoteHub {
         }
     }
 
-    private void sendLineToSession(final ClientSession session, final String line) {
-        sendExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    session.writer.write(line);
-                    session.writer.write("\n");
-                    session.writer.flush();
-                } catch (Throwable t) {
-                    if (clients.remove(session)) {
-                        try { session.socket.close(); } catch (Throwable ignored) {}
-                        notifyStatus();
-                    }
-                }
-            }
-        });
-    }
-
-    public void broadcastLine(final String line) {
-        if (clients.isEmpty() || !running.get()) return;
-        try {
-            sendExecutor.execute(new Runnable() {
-                @Override
-                public void run() {
-                    for (ClientSession s : clients) {
-                        if (s == null) continue;
-                        try {
+    private void runSendLoop() {
+        while (running.get()) {
+            try {
+                String line = sendQueue.take();
+                if (!running.get() || "__STOP__".equals(line)) break;
+                for (ClientSession s : clients) {
+                    if (s == null) continue;
+                    try {
+                        synchronized (s.writer) {
                             s.writer.write(line);
                             s.writer.write("\n");
                             s.writer.flush();
-                        } catch (Throwable t) {
-                            if (clients.remove(s)) {
-                                try { s.socket.close(); } catch (Throwable ignored) {}
-                                notifyStatus();
-                            }
+                        }
+                    } catch (Throwable t) {
+                        if (clients.remove(s)) {
+                            try { s.socket.close(); } catch (Throwable ignored) {}
+                            notifyStatus();
                         }
                     }
                 }
-            });
-        } catch (Throwable ignored) {}
+            } catch (InterruptedException ie) {
+                break;
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void sendLineToSession(final ClientSession session, final String line) {
+        if (session == null || line == null || !running.get()) return;
+        if (!sendQueue.offer(line)) {
+            sendQueue.poll();
+            sendQueue.offer(line);
+        }
+    }
+
+    public void broadcastLine(final String line) {
+        if (clients.isEmpty() || !running.get() || line == null) return;
+        if (!sendQueue.offer(line)) {
+            sendQueue.poll();
+            sendQueue.offer(line);
+        }
     }
 
     public void queueMouseMoveRel(int dx, int dy) {
@@ -790,7 +820,7 @@ public final class PcRemoteHub {
     }
 
     public void requestOtaCheck(boolean autoPush) {
-        broadcastLine("{\"type\":\"legacy_ota_check\",\"verCode\":16,\"httpPort\":" + LanStatusServer.HTTP_PORT + ",\"push\":" + autoPush + "}");
+        broadcastLine("{\"type\":\"legacy_ota_check\",\"verCode\":28,\"httpPort\":" + LanStatusServer.HTTP_PORT + ",\"push\":" + autoPush + "}");
     }
 
     public void requestProfileSync() {

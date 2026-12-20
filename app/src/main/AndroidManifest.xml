@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.retroclock.app"
-    android:versionCode="27"
-    android:versionName="3.2.9">
+    android:versionCode="28"
+    android:versionName="3.2.10">
 
     <uses-sdk
         android:minSdkVersion="9"
@@ -20,7 +20,8 @@
     <application
         android:icon="@drawable/ic_launcher"
         android:label="极速远控·兼容版"
-        android:theme="@android:style/Theme.NoTitleBar">
+        android:theme="@android:style/Theme.NoTitleBar"
+        android:vmSafeMode="true">
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|keyboardHidden"
