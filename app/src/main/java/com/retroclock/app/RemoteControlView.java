@@ -75,7 +75,7 @@ public final class RemoteControlView extends LinearLayout {
     private final LeftSlideSelectorView leftSelector;
     private final ControlPadCanvas controlPad;
     private final FrameLayout rightContainer;
-    private final LiveMicOverlayView liveMicOverlay;
+    private LiveMicOverlayView liveMicOverlay;
     private OtaButtonCallback otaButtonCallback;
 
     private boolean scrollPadMode = true;
@@ -125,6 +125,7 @@ public final class RemoteControlView extends LinearLayout {
         leftLp.rightMargin = 5;
         addView(leftSelector, leftLp);
 
+        liveMicOverlay = new LiveMicOverlayView(context);
         rightContainer = new FrameLayout(context) {
             @Override
             protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -145,8 +146,6 @@ public final class RemoteControlView extends LinearLayout {
         controlPad.setBatteryFontSize(BAT_FONT_SIZES[batFontLevel]);
         rightContainer.addView(controlPad, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-
-        liveMicOverlay = new LiveMicOverlayView(context);
         liveMicOverlay.setVisibility(View.VISIBLE);
         FrameLayout.LayoutParams micOverlayLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, voiceZoneHeight, Gravity.BOTTOM);
