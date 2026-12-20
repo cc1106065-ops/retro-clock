@@ -91,7 +91,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        remoteHub = new PcRemoteHub();
+        remoteHub = new PcRemoteHub(this);
         remoteHub.addStatusListener(this);
         remoteHub.start();
 
@@ -159,7 +159,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         });
         topBar.addView(btnTabClock, tabLp());
 
-        btnTabTouchpad = makeTabBtn("触控输入");
+        btnTabTouchpad = makeTabBtn("极速远控");
         btnTabTouchpad.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) { switchTab(TAB_TOUCHPAD); }

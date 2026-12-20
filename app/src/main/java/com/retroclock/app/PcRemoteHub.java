@@ -1,10 +1,13 @@
 package com.retroclock.app;
 
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
 
 import org.json.JSONObject;
 
@@ -31,8 +34,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Pure Java 7 / Android 2.3.5 (API 10) implementation of the PocketHubInput v1.9.0 protocol:
- * - UDP 18921 auto-discovery
- * - TCP 8099 control channel (mouse, scroll, IME diff, special keys, 0.1s sel_state, lock_state)
+ * - Proactive UDP 18921 beacon every 2s + discovery responder + WifiManager.MulticastLock
+ * - TCP 8099 control channel (mouse, scroll, IME diff, keys, 0.1s sel_state, lock_state, profile_pull/profile_data)
  * - TCP 8100 Sunflower real-time video stream (RGB_565 + cursor X/Y/shape + 1-byte ACK)
  */
 public final class PcRemoteHub {
@@ -42,6 +45,10 @@ public final class PcRemoteHub {
 
     public interface StatusListener {
         void onRemoteStatusChanged();
+    }
+
+    public interface ProfileListener {
+        void onProfileSynced(String decodedJson);
     }
 
     public interface FrameListener {
@@ -60,12 +67,14 @@ public final class PcRemoteHub {
         }
     }
 
+    private final Context appContext;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final CopyOnWriteArrayList<ClientSession> clients = new CopyOnWriteArrayList<ClientSession>();
     private final CopyOnWriteArrayList<StatusListener> statusListeners = new CopyOnWriteArrayList<StatusListener>();
     private final ExecutorService sendExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
+    private WifiManager.MulticastLock multicastLock;
     private ServerSocket ctrlServer;
     private ServerSocket streamServer;
     private DatagramSocket udpSocket;
@@ -85,9 +94,18 @@ public final class PcRemoteHub {
     public volatile int streamFps = 0;
 
     private volatile FrameListener frameListener = null;
+    private volatile ProfileListener profileListener = null;
+
+    public PcRemoteHub(Context ctx) {
+        this.appContext = ctx != null ? ctx.getApplicationContext() : null;
+    }
 
     public void setFrameListener(FrameListener listener) {
         this.frameListener = listener;
+    }
+
+    public void setProfileListener(ProfileListener listener) {
+        this.profileListener = listener;
     }
 
     public void addStatusListener(StatusListener listener) {
@@ -153,47 +171,55 @@ public final class PcRemoteHub {
     public void start() {
         if (!running.compareAndSet(false, true)) return;
 
+        try {
+            if (appContext != null) {
+                WifiManager wm = (WifiManager) appContext.getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    multicastLock = wm.createMulticastLock("RetroRemoteUdp");
+                    multicastLock.setReferenceCounted(false);
+                    multicastLock.acquire();
+                }
+            }
+        } catch (Throwable ignored) {}
+
         Thread ctrlThread = new Thread(new Runnable() {
             @Override
-            public void run() {
-                runControlServer();
-            }
+            public void run() { runControlServer(); }
         }, "RetroRemote-TCP");
         ctrlThread.setDaemon(true);
         ctrlThread.start();
 
         Thread udpThread = new Thread(new Runnable() {
             @Override
-            public void run() {
-                runUdpDiscovery();
-            }
+            public void run() { runUdpDiscovery(); }
         }, "RetroRemote-UDP");
         udpThread.setDaemon(true);
         udpThread.start();
 
+        Thread beaconThread = new Thread(new Runnable() {
+            @Override
+            public void run() { runProactiveUdpBeacon(); }
+        }, "RetroRemote-Beacon");
+        beaconThread.setDaemon(true);
+        beaconThread.start();
+
         Thread hbThread = new Thread(new Runnable() {
             @Override
-            public void run() {
-                runHeartbeatLoop();
-            }
+            public void run() { runHeartbeatLoop(); }
         }, "RetroRemote-HB");
         hbThread.setDaemon(true);
         hbThread.start();
 
         Thread moveThread = new Thread(new Runnable() {
             @Override
-            public void run() {
-                runMouseFlushLoop();
-            }
+            public void run() { runMouseFlushLoop(); }
         }, "RetroRemote-Mouse");
         moveThread.setDaemon(true);
         moveThread.start();
 
         Thread streamThread = new Thread(new Runnable() {
             @Override
-            public void run() {
-                runStreamServer();
-            }
+            public void run() { runStreamServer(); }
         }, "RetroRemote-Stream");
         streamThread.setDaemon(true);
         streamThread.start();
@@ -202,6 +228,7 @@ public final class PcRemoteHub {
     public void stop() {
         if (!running.compareAndSet(true, false)) return;
         streamActive = false;
+        try { if (multicastLock != null && multicastLock.isHeld()) multicastLock.release(); } catch (Throwable ignored) {}
         try { if (ctrlServer != null) ctrlServer.close(); } catch (Throwable ignored) {}
         try { if (streamServer != null) streamServer.close(); } catch (Throwable ignored) {}
         try { if (udpSocket != null) udpSocket.close(); } catch (Throwable ignored) {}
@@ -209,6 +236,42 @@ public final class PcRemoteHub {
             try { clients.get(i).socket.close(); } catch (Throwable ignored) {}
         }
         clients.clear();
+    }
+
+    // Actively broadcast our IP every 2s when disconnected so PocketHubInput v1.9.0 connects immediately
+    // even if Android 2.3.5 Wi-Fi driver drops incoming broadcast probes.
+    private void runProactiveUdpBeacon() {
+        DatagramSocket outSock = null;
+        try {
+            outSock = new DatagramSocket();
+            outSock.setBroadcast(true);
+            while (running.get()) {
+                if (clients.isEmpty()) {
+                    String ip = getLocalIpAddress();
+                    if (!"127.0.0.1".equals(ip)) {
+                        byte[] payload = ("POCKETHUB_INPUT_HOST|" + ip + "|" + TCP_PORT).getBytes("UTF-8");
+                        try {
+                            DatagramPacket p1 = new DatagramPacket(payload, payload.length,
+                                    InetAddress.getByName("255.255.255.255"), UDP_DISCOVERY_PORT);
+                            outSock.send(p1);
+                        } catch (Throwable ignored) {}
+                        int lastDot = ip.lastIndexOf('.');
+                        if (lastDot > 0) {
+                            String subBcast = ip.substring(0, lastDot) + ".255";
+                            try {
+                                DatagramPacket p2 = new DatagramPacket(payload, payload.length,
+                                        InetAddress.getByName(subBcast), UDP_DISCOVERY_PORT);
+                                outSock.send(p2);
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+                }
+                try { Thread.sleep(2000L); } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            try { if (outSock != null) outSock.close(); } catch (Throwable ignored) {}
+        }
     }
 
     private void runControlServer() {
@@ -248,6 +311,9 @@ public final class PcRemoteHub {
             hello.put("port", TCP_PORT);
             sendLineToSession(session, hello.toString());
 
+            // Auto-pull latest synced layout/config from PC (synced from main phone!)
+            sendLineToSession(session, "{\"type\":\"profile_pull\",\"since\":0}");
+
             if (streamActive) {
                 sendStreamCmd(true, streamMode);
             }
@@ -274,6 +340,22 @@ public final class PcRemoteHub {
                                     pcLockEnabled = obj.optBoolean("enabled", true);
                                     pcLockedTitle = obj.optString("title", "");
                                     notifyStatus();
+                                } catch (Throwable ignored) {}
+                            } else if (line.indexOf("\"profile_data\"") >= 0) {
+                                try {
+                                    JSONObject obj = new JSONObject(line);
+                                    String rawB64 = obj.optString("raw", "");
+                                    if (rawB64.length() > 0) {
+                                        byte[] bytes = Base64.decode(rawB64, Base64.DEFAULT);
+                                        final String decoded = new String(bytes, "UTF-8");
+                                        final ProfileListener pl = profileListener;
+                                        if (pl != null) {
+                                            mainHandler.post(new Runnable() {
+                                                @Override
+                                                public void run() { pl.onProfileSynced(decoded); }
+                                            });
+                                        }
+                                    }
                                 } catch (Throwable ignored) {}
                             }
                         }
@@ -446,8 +528,16 @@ public final class PcRemoteHub {
         broadcastLine("{\"type\":\"key\",\"code\":\"" + code + "\"}");
     }
 
+    public void sendLockCmd(String action) {
+        broadcastLine("{\"type\":\"lock_cmd\",\"action\":\"" + action + "\"}");
+    }
+
     public void sendSysCmd(String cmd) {
         broadcastLine("{\"type\":\"sys_cmd\",\"cmd\":\"" + cmd + "\"}");
+    }
+
+    public void requestProfileSync() {
+        broadcastLine("{\"type\":\"profile_pull\",\"since\":0}");
     }
 
     public void sendDiff(int del, String ins) {
@@ -522,7 +612,6 @@ public final class PcRemoteHub {
                             payload = new byte[jpegLen + 8192];
                         }
                         dis.readFully(payload, 0, jpegLen);
-                        // Send 1-byte ACK immediately so PC keeps pipeline moving
                         os.write(1);
                         os.flush();
 
