@@ -37,7 +37,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.2.8";
+    private static final String APP_VER_NAME = "v3.2.9";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -1459,6 +1459,38 @@ public final class RemoteControlView extends LinearLayout {
         private String batteryHudLine1 = "电量读取中...";
         private String batteryHudLine2 = "";
         private int batteryHudColor = 0xFFCBD5E1;
+        private String rttHudText = "断线";
+        private int rttHudColor = 0xFFEF4444;
+        private final Paint rttPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Runnable rttRefreshRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (hub != null) {
+                    boolean conn = hub.isConnected();
+                    long ms = hub.getEffectiveRttMs();
+                    String nextText;
+                    int nextColor;
+                    if (!conn) {
+                        nextText = "断线";
+                        nextColor = 0xFFEF4444;
+                    } else if (ms <= 0L) {
+                        nextText = "...ms";
+                        nextColor = 0xFFFACC15;
+                    } else {
+                        nextText = ms + "ms";
+                        if (ms < 40L) nextColor = 0xFF22C55E;
+                        else if (ms <= 100L) nextColor = 0xFFFACC15;
+                        else nextColor = 0xFFEF4444;
+                    }
+                    if (!nextText.equals(rttHudText) || nextColor != rttHudColor) {
+                        rttHudText = nextText;
+                        rttHudColor = nextColor;
+                        invalidate();
+                    }
+                }
+                handler.postDelayed(this, 1000L);
+            }
+        };
 
         private float downX = 0f;
         private float downY = 0f;
@@ -1509,6 +1541,22 @@ public final class RemoteControlView extends LinearLayout {
             popupTextPaint.setTextAlign(Paint.Align.CENTER);
             batPaint.setTextSize(16f);
             batPaint.setFakeBoldText(true);
+            rttPaint.setTextAlign(Paint.Align.RIGHT);
+            rttPaint.setTextSize(13f);
+            rttPaint.setFakeBoldText(true);
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            handler.removeCallbacks(rttRefreshRunnable);
+            handler.post(rttRefreshRunnable);
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            handler.removeCallbacks(rttRefreshRunnable);
+            super.onDetachedFromWindow();
         }
 
         void setScrollMode(boolean scroll) {
@@ -1550,6 +1598,10 @@ public final class RemoteControlView extends LinearLayout {
             canvas.drawText("单击: " + shortForCode(singleTapCode), 10f, 20f, hintPaint);
             canvas.drawText("双击: " + shortForCode(doubleTapCode), 10f, 36f, hintPaint);
             canvas.drawText("长按: " + shortForCode(longPressCode), 10f, 52f, hintPaint);
+
+            // 1.5 Top-right real-time 1s latency badge (left of ≡ dot: green <40ms, yellow 40~100ms, red >100ms/断线)
+            rttPaint.setColor(rttHudColor);
+            canvas.drawText(rttHudText, w - 48f, 26f, rttPaint);
 
             // 2. Upper-right compact battery ("20%" & "50分钟"), moved cleanly below ≡ menu dot
             batPaint.setTextAlign(Paint.Align.RIGHT);

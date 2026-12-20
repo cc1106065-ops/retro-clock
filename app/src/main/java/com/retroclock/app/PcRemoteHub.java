@@ -114,6 +114,38 @@ public final class PcRemoteHub {
     public volatile boolean streamActive = false;
     public volatile String streamMode = "240p";
     public volatile int streamFps = 0;
+    private volatile long lastRttMs = -1L;
+    private volatile long lastPingSentMs = 0L;
+    private volatile long lastPongRecvMs = 0L;
+
+    public long getEffectiveRttMs() {
+        if (clients.isEmpty()) return -1L;
+        long sent = lastPingSentMs;
+        long recv = lastPongRecvMs;
+        long now = System.currentTimeMillis();
+        if (sent > recv && (now - sent) >= 1000L) {
+            long stalled = now - sent;
+            return stalled > 9999L ? 9999L : stalled;
+        }
+        return lastRttMs;
+    }
+
+    private static long fastParseLong(String line, String key) {
+        int idx = line.indexOf(key);
+        if (idx < 0) return -1L;
+        int p = idx + key.length();
+        int n = line.length();
+        while (p < n && (line.charAt(p) == ' ' || line.charAt(p) == ':')) p++;
+        if (p >= n || line.charAt(p) < '0' || line.charAt(p) > '9') return -1L;
+        long acc = 0L;
+        while (p < n) {
+            char ch = line.charAt(p);
+            if (ch < '0' || ch > '9') break;
+            acc = acc * 10L + (ch - '0');
+            p++;
+        }
+        return acc;
+    }
 
     private volatile FrameListener frameListener = null;
     private volatile ProfileListener profileListener = null;
@@ -257,6 +289,13 @@ public final class PcRemoteHub {
         beaconThread.setDaemon(true);
         beaconThread.start();
 
+        Thread revThread = new Thread(new Runnable() {
+            @Override
+            public void run() { runReverseConnectLoop(); }
+        }, "RetroRemote-RevConn");
+        revThread.setDaemon(true);
+        revThread.start();
+
         Thread hbThread = new Thread(new Runnable() {
             @Override
             public void run() { runHeartbeatLoop(); }
@@ -394,7 +433,26 @@ public final class PcRemoteHub {
                         while (running.get() && !sock.isClosed()) {
                             String line = reader.readLine();
                             if (line == null) break;
-                            if (line.indexOf("\"ping\"") >= 0) {
+                            if (line.indexOf("\"rtt_pong\"") >= 0) {
+                                long ts = fastParseLong(line, "\"ts\"");
+                                if (ts > 0L) {
+                                    long nowMs = System.currentTimeMillis();
+                                    long rtt = nowMs - ts;
+                                    if (rtt < 1L) rtt = 1L;
+                                    lastRttMs = rtt;
+                                    lastPongRecvMs = nowMs;
+                                }
+                            } else if (line.indexOf("\"pc_hello\"") >= 0) {
+                                try {
+                                    JSONObject obj = new JSONObject(line);
+                                    String pcIp = obj.optString("ip", "").trim();
+                                    int rport = obj.optInt("rport", 8098);
+                                    if (pcIp.length() > 0 && !"127.0.0.1".equals(pcIp) && appContext != null) {
+                                        appContext.getSharedPreferences("retro_hub_prefs", Context.MODE_PRIVATE)
+                                                .edit().putString("last_pc_ip", pcIp).putInt("last_pc_rport", rport).commit();
+                                    }
+                                } catch (Throwable ignored) {}
+                            } else if (line.indexOf("\"ping\"") >= 0) {
                                 sendLineToSession(session, "{\"type\":\"pong\"}");
                             } else if (line.indexOf("\"sel_state\"") >= 0) {
                                 try {
@@ -521,6 +579,9 @@ public final class PcRemoteHub {
                             try { sock.close(); } catch (Throwable ignored) {}
                             if (clients.isEmpty()) {
                                 pcHasSelection = false;
+                                lastRttMs = -1L;
+                                lastPingSentMs = 0L;
+                                lastPongRecvMs = 0L;
                             }
                             notifyStatus();
                         }
@@ -563,11 +624,38 @@ public final class PcRemoteHub {
 
     private void runHeartbeatLoop() {
         while (running.get()) {
-            try { Thread.sleep(6000L); } catch (Throwable ignored) {}
+            try { Thread.sleep(1000L); } catch (Throwable ignored) {}
             if (!running.get()) break;
             if (!clients.isEmpty()) {
-                broadcastLine("{\"type\":\"ping\"}");
+                long now = System.currentTimeMillis();
+                if (lastPingSentMs > lastPongRecvMs && (now - lastPingSentMs) >= 1000L) {
+                    long stalled = now - lastPingSentMs;
+                    lastRttMs = stalled > 9999L ? 9999L : stalled;
+                }
+                lastPingSentMs = now;
+                broadcastLine("{\"type\":\"rtt_ping\",\"ts\":" + now + "}");
             }
+        }
+    }
+
+    private void runReverseConnectLoop() {
+        while (running.get()) {
+            try { Thread.sleep(3000L); } catch (Throwable ignored) {}
+            if (!running.get()) break;
+            if (!clients.isEmpty() || appContext == null) continue;
+            try {
+                android.content.SharedPreferences sp = appContext.getSharedPreferences("retro_hub_prefs", Context.MODE_PRIVATE);
+                String pcIp = sp.getString("last_pc_ip", "");
+                int rport = sp.getInt("last_pc_rport", 8098);
+                if (pcIp == null || pcIp.length() == 0 || "127.0.0.1".equals(pcIp)) continue;
+                Socket sock = new Socket();
+                sock.connect(new InetSocketAddress(pcIp, rport), 1800);
+                if (clients.isEmpty()) {
+                    handleCtrlClient(sock);
+                } else {
+                    try { sock.close(); } catch (Throwable ignored) {}
+                }
+            } catch (Throwable ignored) {}
         }
     }
 
