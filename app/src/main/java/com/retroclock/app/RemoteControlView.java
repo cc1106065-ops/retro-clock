@@ -13,6 +13,8 @@ import android.os.SystemClock;
 import android.os.Vibrator;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.Gravity;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 
@@ -31,7 +33,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v2.9.1";
+    private static final String APP_VER_NAME = "v3.0.0";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -72,6 +74,8 @@ public final class RemoteControlView extends LinearLayout {
     private final SharedPreferences prefs;
     private final LeftSlideSelectorView leftSelector;
     private final ControlPadCanvas controlPad;
+    private final FrameLayout rightContainer;
+    private final LiveMicOverlayView liveMicOverlay;
     private OtaButtonCallback otaButtonCallback;
 
     private boolean scrollPadMode = true;
@@ -117,10 +121,33 @@ public final class RemoteControlView extends LinearLayout {
         leftLp.rightMargin = 5;
         addView(leftSelector, leftLp);
 
+        rightContainer = new FrameLayout(context) {
+            @Override
+            protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+                super.onSizeChanged(w, h, oldw, oldh);
+                if (h > 0 && liveMicOverlay != null) {
+                    int targetH = Math.max(96, h / 3);
+                    FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) liveMicOverlay.getLayoutParams();
+                    if (lp != null && lp.height != targetH) {
+                        lp.height = targetH;
+                        liveMicOverlay.setLayoutParams(lp);
+                    }
+                }
+            }
+        };
         controlPad = new ControlPadCanvas(context, hub);
         controlPad.setScrollMode(scrollPadMode);
         controlPad.setBatteryFontSize(BAT_FONT_SIZES[batFontLevel]);
-        addView(controlPad, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
+        rightContainer.addView(controlPad, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        liveMicOverlay = new LiveMicOverlayView(context);
+        liveMicOverlay.setVisibility(View.GONE);
+        FrameLayout.LayoutParams micOverlayLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, 120, Gravity.BOTTOM);
+        rightContainer.addView(liveMicOverlay, micOverlayLp);
+
+        addView(rightContainer, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
 
         hub.setProfileListener(new PcRemoteHub.ProfileListener() {
             @Override
@@ -779,6 +806,143 @@ public final class RemoteControlView extends LinearLayout {
                 return true;
             }
             return super.onTouchEvent(event);
+        }
+    }
+
+    public void setLiveMicState(boolean active, String appName) {
+        if (liveMicOverlay != null) {
+            liveMicOverlay.setMicActive(active, appName);
+            liveMicOverlay.setVisibility(active ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    public void setLiveMicLevel(int level) {
+        if (liveMicOverlay != null && liveMicOverlay.getVisibility() == View.VISIBLE) {
+            liveMicOverlay.setLevel(level);
+        }
+    }
+
+    /**
+     * Auto-popup Live Virtual Microphone Overlay occupying the bottom 1/3 of the right control pad.
+     * Pops up automatically when PC opens mic (Chrome/Gemini/WeChat), auto-hides when PC stops.
+     */
+    private final class LiveMicOverlayView extends View {
+        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint barBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint barFgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint stopBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint stopTxtPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF panelRect = new RectF();
+        private final RectF stopBtnRect = new RectF();
+        private final RectF barRect = new RectF();
+        private String appLabel = "电脑麦克风";
+        private int audioLevel = 0;
+
+        LiveMicOverlayView(Context context) {
+            super(context);
+            bgPaint.setStyle(Paint.Style.FILL);
+            bgPaint.setColor(0xEE0B1F2A);
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(2.5f);
+            borderPaint.setColor(0xFF10B981);
+
+            titlePaint.setColor(0xFF34D399);
+            titlePaint.setTextSize(15f);
+            titlePaint.setFakeBoldText(true);
+            titlePaint.setTextAlign(Paint.Align.LEFT);
+
+            subPaint.setColor(0xFFCBD5E1);
+            subPaint.setTextSize(11.5f);
+            subPaint.setTextAlign(Paint.Align.LEFT);
+
+            barBgPaint.setStyle(Paint.Style.FILL);
+            barBgPaint.setColor(0xFF1E293B);
+            barFgPaint.setStyle(Paint.Style.FILL);
+            barFgPaint.setColor(0xFF34D399);
+
+            stopBgPaint.setStyle(Paint.Style.FILL);
+            stopBgPaint.setColor(0xFFDC2626);
+            stopTxtPaint.setColor(0xFFFFFFFF);
+            stopTxtPaint.setTextSize(13.5f);
+            stopTxtPaint.setFakeBoldText(true);
+            stopTxtPaint.setTextAlign(Paint.Align.CENTER);
+        }
+
+        void setMicActive(boolean active, String appName) {
+            this.appLabel = (appName != null && appName.length() > 0) ? (appName + " 麦克风") : "电脑麦克风";
+            if (!active) this.audioLevel = 0;
+            invalidate();
+        }
+
+        void setLevel(int level) {
+            int clamped = level < 0 ? 0 : (level > 100 ? 100 : level);
+            this.audioLevel = (this.audioLevel + clamped * 2) / 3;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+
+            panelRect.set(3f, 3f, w - 3f, h - 3f);
+            canvas.drawRoundRect(panelRect, 14f, 14f, bgPaint);
+            canvas.drawRoundRect(panelRect, 14f, 14f, borderPaint);
+
+            float stopW = Math.min(64f, w * 0.28f);
+            float stopH = Math.min(36f, h * 0.42f);
+            float stopLeft = w - stopW - 10f;
+            float stopTop = (h - stopH) * 0.5f;
+            stopBtnRect.set(stopLeft, stopTop, stopLeft + stopW, stopTop + stopH);
+
+            float textLeft = 14f;
+            canvas.drawText("● " + appLabel, textLeft, h * 0.34f, titlePaint);
+            canvas.drawText("请说话 · 实时传输中", textLeft, h * 0.56f, subPaint);
+
+            // 10-bar live audio equalizer meter
+            float meterLeft = textLeft;
+            float meterRight = stopLeft - 10f;
+            float meterTop = h * 0.68f;
+            float meterBottom = h - 12f;
+            if (meterRight > meterLeft + 30f && meterBottom > meterTop + 6f) {
+                int bars = 10;
+                float gap = 3f;
+                float bw = (meterRight - meterLeft - gap * (bars - 1)) / bars;
+                int lit = (audioLevel * bars + 50) / 100;
+                if (lit < 1 && audioLevel > 4) lit = 1;
+                for (int i = 0; i < bars; i++) {
+                    float bx = meterLeft + i * (bw + gap);
+                    barRect.set(bx, meterTop, bx + bw, meterBottom);
+                    if (i < lit) {
+                        barFgPaint.setColor(i >= 8 ? 0xFFF59E0B : 0xFF34D399);
+                        canvas.drawRoundRect(barRect, 3f, 3f, barFgPaint);
+                    } else {
+                        canvas.drawRoundRect(barRect, 3f, 3f, barBgPaint);
+                    }
+                }
+            }
+
+            // Red Stop button on right
+            canvas.drawRoundRect(stopBtnRect, 10f, 10f, stopBgPaint);
+            canvas.drawText("停止", stopBtnRect.centerX(), stopBtnRect.centerY() + 5f, stopTxtPaint);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (ev.getAction() == MotionEvent.ACTION_UP) {
+                float x = ev.getX();
+                float y = ev.getY();
+                if (x >= stopBtnRect.left - 10f && x <= stopBtnRect.right + 10f &&
+                    y >= stopBtnRect.top - 10f && y <= stopBtnRect.bottom + 10f) {
+                    triggerVibe(VIBE_MS[vibeLevel]);
+                    hub.sendMicStreamReq(false);
+                }
+            }
+            return true;
         }
     }
 }

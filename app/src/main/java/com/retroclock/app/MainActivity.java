@@ -34,7 +34,7 @@ import android.widget.Toast;
 import java.io.File;
 
 /**
- * RetroClock + PC Remote Control v2.9.1 for Android 2.3.5 (API 10 / Lenovo A278t)
+ * RetroClock + PC Remote Control v3.0.0 for Android 2.3.5 (API 10 / Lenovo A278t)
  * - Ultra-clean full-screen UI:
  *   * Top-left big Traffic-Light Status LED (Bright Green = PC Connected, Bright Red = Disconnected)
  *   * Right-edge draggable round menu dot ("≡") opens 2-row floating menu (Tabs + 滚轮/光标 + 设置 + 查更新), auto-collapses in 10s
@@ -501,6 +501,33 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             }
         });
 
+        remoteHub.setMicStreamListener(new PcRemoteHub.MicStreamListener() {
+            @Override
+            public void onMicStreamState(boolean active, String appName, String statusMsg) {
+                if (active) {
+                    pokeActiveBrightness();
+                    if (currentTab != TAB_TOUCHPAD) {
+                        switchTab(TAB_TOUCHPAD);
+                    }
+                    if (remoteView != null) remoteView.setLiveMicState(true, appName);
+                    if (voiceMicDot != null) voiceMicDot.setVisibility(View.GONE);
+                } else {
+                    if (remoteView != null) remoteView.setLiveMicState(false, "");
+                    if (voiceMicDot != null) {
+                        voiceMicDot.setVisibility(currentTab == TAB_TOUCHPAD ? View.VISIBLE : View.GONE);
+                    }
+                    if (statusMsg != null && statusMsg.length() > 0) {
+                        Toast.makeText(MainActivity.this, statusMsg, Toast.LENGTH_LONG).show();
+                    }
+                }
+            }
+
+            @Override
+            public void onMicLevel(int level) {
+                if (remoteView != null) remoteView.setLiveMicLevel(level);
+            }
+        });
+
         setContentView(root);
         switchTab(TAB_TOUCHPAD);
         onRemoteStatusChanged();
@@ -777,17 +804,12 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private volatile boolean recording = false;
-        private volatile boolean cancelSlide = false;
-        private volatile boolean recognizing = false;
-        private float downY = 0f;
-        private Thread recThread;
 
         VoiceMicDotView(Context ctx) {
             super(ctx);
             bgPaint.setStyle(Paint.Style.FILL);
             ringPaint.setStyle(Paint.Style.STROKE);
-            ringPaint.setStrokeWidth(2.4f);
+            ringPaint.setStrokeWidth(2.2f);
             textPaint.setTextAlign(Paint.Align.CENTER);
             textPaint.setTextSize(15f);
             textPaint.setFakeBoldText(true);
@@ -795,15 +817,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         }
 
         void setRecognizing(boolean busy) {
-            this.recognizing = busy;
             invalidate();
-        }
-
-        private void buzz(long ms) {
-            try {
-                Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-                if (v != null) v.vibrate(ms);
-            } catch (Throwable ignored) {}
         }
 
         @Override
@@ -811,195 +825,27 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             float cx = getWidth() * 0.5f;
             float cy = getHeight() * 0.5f;
             float r = Math.min(cx, cy) - 2f;
-            if (recording) {
-                bgPaint.setColor(cancelSlide ? 0xDD475569 : 0xEEEF4444);
-                ringPaint.setColor(cancelSlide ? 0xFFFCA5A5 : 0xFFFDE047);
-            } else if (recognizing) {
-                bgPaint.setColor(0xDDD97706);
-                ringPaint.setColor(0xFFFEF08A);
-            } else {
-                bgPaint.setColor(0xCC065F46);
-                ringPaint.setColor(0xFF34D399);
-            }
+            bgPaint.setColor(0xCC065F46);
+            ringPaint.setColor(0xFF34D399);
             canvas.drawCircle(cx, cy, r, bgPaint);
             canvas.drawCircle(cx, cy, r, ringPaint);
-            String lbl = recording ? (cancelSlide ? "取消" : "录") : (recognizing ? "..." : "语");
-            canvas.drawText(lbl, cx, cy + 5.5f, textPaint);
-        }
-
-        private void startRecording() {
-            if (recording) return;
-            if (!remoteHub.isConnected()) {
-                Toast.makeText(MainActivity.this, "请先连上电脑端 PocketHubInput v1.9.5+", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            recording = true;
-            cancelSlide = false;
-            recognizing = false;
-            buzz(28L);
-            invalidate();
-
-            recThread = new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    AudioRecord ar = null;
-                    int sampleRate = 16000;
-                    ByteArrayOutputStream pcmOut = new ByteArrayOutputStream(65536);
-                    try {
-                        int minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-                        if (minBuf <= 0) {
-                            sampleRate = 8000;
-                            minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-                        }
-                        int bufSize = Math.max(minBuf * 2, 4096);
-                        ar = new AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate,
-                                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
-                        if (ar.getState() != AudioRecord.STATE_INITIALIZED) {
-                            try { ar.release(); } catch (Throwable ignored) {}
-                            sampleRate = 8000;
-                            minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-                            bufSize = Math.max(minBuf * 2, 2048);
-                            ar = new AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate,
-                                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
-                        }
-                        if (ar.getState() != AudioRecord.STATE_INITIALIZED) {
-                            uiHandler.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    recording = false;
-                                    invalidate();
-                                    Toast.makeText(MainActivity.this, "麦克风初始化失败", Toast.LENGTH_SHORT).show();
-                                }
-                            });
-                            return;
-                        }
-                        ar.startRecording();
-                        short[] sbuf = new short[1024];
-                        byte[] bbuf = new byte[2048];
-                        int maxBytes = sampleRate * 2 * 15;
-                        while (recording && pcmOut.size() < maxBytes) {
-                            int n = ar.read(sbuf, 0, sbuf.length);
-                            if (n > 0) {
-                                for (int i = 0; i < n; i++) {
-                                    bbuf[i * 2] = (byte) (sbuf[i] & 0xFF);
-                                    bbuf[i * 2 + 1] = (byte) ((sbuf[i] >> 8) & 0xFF);
-                                }
-                                pcmOut.write(bbuf, 0, n * 2);
-                            }
-                        }
-                    } catch (Throwable ignored) {
-                    } finally {
-                        if (ar != null) {
-                            try { ar.stop(); } catch (Throwable ignored) {}
-                            try { ar.release(); } catch (Throwable ignored) {}
-                        }
-                    }
-
-                    final boolean canceled = cancelSlide;
-                    final byte[] pcm = pcmOut.toByteArray();
-                    final int sr = sampleRate;
-                    recording = false;
-                    if (!canceled && pcm.length > sr / 2) {
-                        normalizePcmInPlace(pcm);
-                        byte[] wav = buildWav(pcm, sr);
-                        recognizing = true;
-                        uiHandler.post(new Runnable() {
-                            @Override
-                            public void run() { invalidate(); }
-                        });
-                        remoteHub.sendVoiceWav(wav);
-                    } else {
-                        uiHandler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                invalidate();
-                                if (canceled) {
-                                    Toast.makeText(MainActivity.this, "已取消语音", Toast.LENGTH_SHORT).show();
-                                } else {
-                                    Toast.makeText(MainActivity.this, "按住说话时间太短", Toast.LENGTH_SHORT).show();
-                                }
-                            }
-                        });
-                    }
-                }
-            }, "RetroVoiceRec");
-            recThread.start();
-        }
-
-        // Smart Peak Auto-Gain Normalization (zero clipping distortion!)
-        private void normalizePcmInPlace(byte[] pcm) {
-            int peak = 0;
-            for (int i = 0; i + 1 < pcm.length; i += 2) {
-                int s = (pcm[i] & 0xFF) | (pcm[i + 1] << 8);
-                int a = s < 0 ? -s : s;
-                if (a > peak) peak = a;
-            }
-            if (peak < 200 || peak > 24000) return;
-            float gain = 24000f / (float) peak;
-            if (gain > 2.2f) gain = 2.2f;
-            for (int i = 0; i + 1 < pcm.length; i += 2) {
-                int s = (pcm[i] & 0xFF) | (pcm[i + 1] << 8);
-                int v = Math.round(s * gain);
-                if (v > 32767) v = 32767;
-                if (v < -32768) v = -32768;
-                pcm[i] = (byte) (v & 0xFF);
-                pcm[i + 1] = (byte) ((v >> 8) & 0xFF);
-            }
-        }
-
-        private byte[] buildWav(byte[] pcm, int sampleRate) {
-            int dataLen = pcm.length;
-            int totalLen = dataLen + 36;
-            int byteRate = sampleRate * 2;
-            byte[] wav = new byte[44 + dataLen];
-            wav[0] = 'R'; wav[1] = 'I'; wav[2] = 'F'; wav[3] = 'F';
-            wav[4] = (byte) (totalLen & 0xFF); wav[5] = (byte) ((totalLen >> 8) & 0xFF);
-            wav[6] = (byte) ((totalLen >> 16) & 0xFF); wav[7] = (byte) ((totalLen >> 24) & 0xFF);
-            wav[8] = 'W'; wav[9] = 'A'; wav[10] = 'V'; wav[11] = 'E';
-            wav[12] = 'f'; wav[13] = 'm'; wav[14] = 't'; wav[15] = ' ';
-            wav[16] = 16; wav[17] = 0; wav[18] = 0; wav[19] = 0;
-            wav[20] = 1; wav[21] = 0;
-            wav[22] = 1; wav[23] = 0;
-            wav[24] = (byte) (sampleRate & 0xFF); wav[25] = (byte) ((sampleRate >> 8) & 0xFF);
-            wav[26] = (byte) ((sampleRate >> 16) & 0xFF); wav[27] = (byte) ((sampleRate >> 24) & 0xFF);
-            wav[28] = (byte) (byteRate & 0xFF); wav[29] = (byte) ((byteRate >> 8) & 0xFF);
-            wav[30] = (byte) ((byteRate >> 16) & 0xFF); wav[31] = (byte) ((byteRate >> 24) & 0xFF);
-            wav[32] = 2; wav[33] = 0;
-            wav[34] = 16; wav[35] = 0;
-            wav[36] = 'd'; wav[37] = 'a'; wav[38] = 't'; wav[39] = 'a';
-            wav[40] = (byte) (dataLen & 0xFF); wav[41] = (byte) ((dataLen >> 8) & 0xFF);
-            wav[42] = (byte) ((dataLen >> 16) & 0xFF); wav[43] = (byte) ((dataLen >> 24) & 0xFF);
-            System.arraycopy(pcm, 0, wav, 44, dataLen);
-            return wav;
+            canvas.drawText("麦", cx, cy + 5.5f, textPaint);
         }
 
         @Override
-        public boolean onTouchEvent(MotionEvent event) {
-            int action = event.getAction() & MotionEvent.ACTION_MASK;
-            if (action == MotionEvent.ACTION_DOWN) {
-                downY = event.getRawY();
-                startRecording();
-                return true;
-            } else if (action == MotionEvent.ACTION_MOVE) {
-                if (recording) {
-                    boolean nextCancel = (downY - event.getRawY()) > 48f;
-                    if (nextCancel != cancelSlide) {
-                        cancelSlide = nextCancel;
-                        buzz(15L);
-                        invalidate();
-                    }
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (ev.getAction() == MotionEvent.ACTION_UP) {
+                if (!remoteHub.isConnected()) {
+                    Toast.makeText(MainActivity.this, "请先连上电脑端 PocketHubInput v1.9.8", Toast.LENGTH_SHORT).show();
+                } else {
+                    try {
+                        Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+                        if (v != null) v.vibrate(25);
+                    } catch (Throwable ignored) {}
+                    remoteHub.sendMicStreamReq(!remoteHub.isMicStreaming());
                 }
-                return true;
-            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                if (action == MotionEvent.ACTION_CANCEL) cancelSlide = true;
-                if (recording) {
-                    recording = false;
-                    buzz(22L);
-                    invalidate();
-                }
-                return true;
             }
-            return super.onTouchEvent(event);
+            return true;
         }
     }
 }

@@ -3,6 +3,9 @@ package com.retroclock.app;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
@@ -41,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class PcRemoteHub {
     public static final int TCP_PORT = 8099;
     public static final int STREAM_PORT = 8100;
+    public static final int MIC_PORT = 8101;
     public static final int UDP_DISCOVERY_PORT = 18921;
 
     public interface StatusListener {
@@ -66,6 +70,11 @@ public final class PcRemoteHub {
 
     public interface VoiceResultListener {
         void onVoiceResult(boolean ok, String text);
+    }
+
+    public interface MicStreamListener {
+        void onMicStreamState(boolean active, String appName, String statusMsg);
+        void onMicLevel(int level);
     }
 
     private static final class ClientSession {
@@ -115,6 +124,12 @@ public final class PcRemoteHub {
     public void setOtaStatusListener(OtaStatusListener listener) { this.otaStatusListener = listener; }
     private volatile VoiceResultListener voiceResultListener = null;
     public void setVoiceResultListener(VoiceResultListener listener) { this.voiceResultListener = listener; }
+    private volatile MicStreamListener micStreamListener = null;
+    public void setMicStreamListener(MicStreamListener listener) { this.micStreamListener = listener; }
+    private volatile boolean micStreamActive = false;
+    private volatile ServerSocket micServer = null;
+    private volatile Socket activeMicClient = null;
+    public boolean isMicStreaming() { return micStreamActive; }
 
     public PcRemoteHub(Context ctx) {
         this.appContext = ctx != null ? ctx.getApplicationContext() : null;
@@ -243,12 +258,22 @@ public final class PcRemoteHub {
         }, "RetroRemote-Stream");
         streamThread.setDaemon(true);
         streamThread.start();
+
+        Thread micThread = new Thread(new Runnable() {
+            @Override
+            public void run() { runMicStreamServer(); }
+        }, "RetroRemote-Mic");
+        micThread.setDaemon(true);
+        micThread.start();
     }
 
     public void stop() {
         if (!running.compareAndSet(true, false)) return;
         synchronized (moveLock) { moveLock.notifyAll(); }
         streamActive = false;
+        micStreamActive = false;
+        try { if (activeMicClient != null) activeMicClient.close(); } catch (Throwable ignored) {}
+        try { if (micServer != null) micServer.close(); } catch (Throwable ignored) {}
         try { if (multicastLock != null && multicastLock.isHeld()) multicastLock.release(); } catch (Throwable ignored) {}
         try { if (ctrlServer != null) ctrlServer.close(); } catch (Throwable ignored) {}
         try { if (streamServer != null) streamServer.close(); } catch (Throwable ignored) {}
@@ -331,7 +356,7 @@ public final class PcRemoteHub {
             hello.put("device", Build.MODEL != null ? Build.MODEL : "Android2.3");
             hello.put("port", TCP_PORT);
             hello.put("legacy_ota", true);
-            hello.put("verCode", 14);
+            hello.put("verCode", 15);
             hello.put("httpPort", LanStatusServer.HTTP_PORT);
             sendLineToSession(session, hello.toString());
 
@@ -376,6 +401,40 @@ public final class PcRemoteHub {
                                             @Override
                                             public void run() { tl.onPcStats(cpu, ram); }
                                         });
+                                    }
+                                } catch (Throwable ignored) {}
+                            } else if (line.indexOf("\"mic_stream_cmd\"") >= 0) {
+                                try {
+                                    JSONObject obj = new JSONObject(line);
+                                    final boolean active = obj.optBoolean("active", false);
+                                    final String app = obj.optString("app", "");
+                                    micStreamActive = active;
+                                    if (!active) {
+                                        try { if (activeMicClient != null) activeMicClient.close(); } catch (Throwable ignored) {}
+                                    }
+                                    final MicStreamListener ml = micStreamListener;
+                                    if (ml != null) {
+                                        mainHandler.post(new Runnable() {
+                                            @Override
+                                            public void run() { ml.onMicStreamState(active, app, ""); }
+                                        });
+                                    }
+                                } catch (Throwable ignored) {}
+                            } else if (line.indexOf("\"mic_stream_status\"") >= 0) {
+                                try {
+                                    JSONObject obj = new JSONObject(line);
+                                    final boolean ok = obj.optBoolean("ok", true);
+                                    final String msg = obj.optString("msg", "");
+                                    if (!ok) {
+                                        micStreamActive = false;
+                                        try { if (activeMicClient != null) activeMicClient.close(); } catch (Throwable ignored) {}
+                                        final MicStreamListener ml = micStreamListener;
+                                        if (ml != null) {
+                                            mainHandler.post(new Runnable() {
+                                                @Override
+                                                public void run() { ml.onMicStreamState(false, "", msg); }
+                                            });
+                                        }
                                     }
                                 } catch (Throwable ignored) {}
                             } else if (line.indexOf("\"voice_result\"") >= 0) {
@@ -622,11 +681,135 @@ public final class PcRemoteHub {
     }
 
     public void requestOtaCheck(boolean autoPush) {
-        broadcastLine("{\"type\":\"legacy_ota_check\",\"verCode\":14,\"httpPort\":" + LanStatusServer.HTTP_PORT + ",\"push\":" + autoPush + "}");
+        broadcastLine("{\"type\":\"legacy_ota_check\",\"verCode\":15,\"httpPort\":" + LanStatusServer.HTTP_PORT + ",\"push\":" + autoPush + "}");
     }
 
     public void requestProfileSync() {
         broadcastLine("{\"type\":\"profile_pull\",\"since\":0}");
+    }
+
+    public void sendMicStreamReq(boolean active) {
+        if (!active) {
+            micStreamActive = false;
+            try { if (activeMicClient != null) activeMicClient.close(); } catch (Throwable ignored) {}
+            final MicStreamListener ml = micStreamListener;
+            if (ml != null) {
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() { ml.onMicStreamState(false, "", ""); }
+                });
+            }
+        }
+        broadcastLine("{\"type\":\"mic_stream_req\",\"active\":" + (active ? "true" : "false") + "}");
+    }
+
+    private void runMicStreamServer() {
+        while (running.get()) {
+            try {
+                micServer = new ServerSocket();
+                micServer.setReuseAddress(true);
+                micServer.bind(new InetSocketAddress(MIC_PORT));
+                while (running.get()) {
+                    Socket s = micServer.accept();
+                    try {
+                        s.setTcpNoDelay(true);
+                        s.setSoTimeout(4000);
+                        activeMicClient = s;
+                        streamAudioToPc(s);
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (activeMicClient == s) activeMicClient = null;
+                        try { s.close(); } catch (Throwable ignored) {}
+                    }
+                }
+            } catch (Throwable ignored) {
+                try { Thread.sleep(1000); } catch (InterruptedException ignored2) {}
+            } finally {
+                try { if (micServer != null) micServer.close(); } catch (Throwable ignored) {}
+                micServer = null;
+            }
+        }
+    }
+
+    private void streamAudioToPc(Socket sock) {
+        AudioRecord ar = null;
+        try {
+            int sampleRate = 16000;
+            int minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuf <= 0) {
+                sampleRate = 8000;
+                minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            }
+            if (minBuf <= 0) minBuf = 2048;
+            ar = new AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf * 2, 4096));
+            if (ar.getState() != AudioRecord.STATE_INITIALIZED) {
+                try { ar.release(); } catch (Throwable ignored) {}
+                sampleRate = 8000;
+                minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                if (minBuf <= 0) minBuf = 2048;
+                ar = new AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf * 2, 4096));
+            }
+            if (ar.getState() != AudioRecord.STATE_INITIALIZED) return;
+
+            OutputStream out = sock.getOutputStream();
+            byte[] rateHdr = new byte[4];
+            rateHdr[0] = (byte) (sampleRate & 0xFF);
+            rateHdr[1] = (byte) ((sampleRate >> 8) & 0xFF);
+            rateHdr[2] = (byte) ((sampleRate >> 16) & 0xFF);
+            rateHdr[3] = (byte) ((sampleRate >> 24) & 0xFF);
+            out.write(rateHdr);
+            out.flush();
+
+            ar.startRecording();
+            int chunkSamples = (sampleRate == 16000) ? 640 : 320; // 40ms low-latency frame
+            short[] sBuf = new short[chunkSamples];
+            byte[] bBuf = new byte[chunkSamples * 2];
+            long lastLevelPost = 0L;
+
+            while (running.get() && micStreamActive && !sock.isClosed()) {
+                int read = ar.read(sBuf, 0, sBuf.length);
+                if (read <= 0) continue;
+                long sumSq = 0L;
+                for (int i = 0; i < read; i++) {
+                    int v = (int) (sBuf[i] * 1.5f);
+                    if (v > 32767) v = 32767;
+                    else if (v < -32768) v = -32768;
+                    bBuf[i * 2] = (byte) (v & 0xFF);
+                    bBuf[i * 2 + 1] = (byte) ((v >> 8) & 0xFF);
+                    sumSq += (long) v * (long) v;
+                }
+                out.write(bBuf, 0, read * 2);
+
+                long now = System.currentTimeMillis();
+                if (now - lastLevelPost >= 80L) {
+                    lastLevelPost = now;
+                    double rms = Math.sqrt((double) sumSq / Math.max(1, read));
+                    final int lvl = Math.min(100, (int) (rms * 100.0 / 9000.0));
+                    final MicStreamListener ml = micStreamListener;
+                    if (ml != null) {
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() { ml.onMicLevel(lvl); }
+                        });
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (ar != null) {
+                try { ar.stop(); } catch (Throwable ignored) {}
+                try { ar.release(); } catch (Throwable ignored) {}
+            }
+            final MicStreamListener ml = micStreamListener;
+            if (ml != null) {
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() { ml.onMicLevel(0); }
+                });
+            }
+        }
     }
 
     public void sendVoiceWav(byte[] wavBytes) {
