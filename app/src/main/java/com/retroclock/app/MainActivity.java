@@ -507,7 +507,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             public void onMicStreamState(boolean active, String appName, String statusMsg) {
                 if (active) {
                     pokeActiveBrightness();
-                    if (currentTab != TAB_TOUCHPAD) {
+                    if (activeTab != TAB_TOUCHPAD) {
                         switchTab(TAB_TOUCHPAD);
                     }
                     if (remoteView != null) remoteView.setLiveMicState(true, appName);
