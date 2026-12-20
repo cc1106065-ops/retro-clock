@@ -37,7 +37,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.2.11";
+    private static final String APP_VER_NAME = "v3.2.12";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -106,6 +106,12 @@ public final class RemoteControlView extends LinearLayout {
     private static final String[] TP_ACT_LABELS = { "鼠标左键单击", "鼠标左键双击", "鼠标右键单击", "回车 (Enter)", "退格 (Backspace)", "复制 (Ctrl+C)", "粘贴 (Ctrl+V)", "退出 (Esc)", "无动作" };
 
     private boolean shakeTouchpadEnabled = true;
+    private volatile boolean forceShakeForTabletMode = false;
+
+    public void setForceShakeForTabletMode(boolean active) {
+        forceShakeForTabletMode = active;
+        if (active) startSensors();
+    }
     private int shakeTouchpadLevel = 1;
     private int tpSpeedLevel = 1;
     private String tpSingleCode = "MOUSE_LEFT";
@@ -536,7 +542,7 @@ public final class RemoteControlView extends LinearLayout {
     public void startSensors() {
         if (sensorManager == null) return;
         if (sensorsRegistered) stopSensors();
-        boolean needAccel = shakeTouchpadEnabled || !"OFF".equals(sensorShakeAction) || !"OFF".equals(sensorFaceDownMode) || sensorNightAuto;
+        boolean needAccel = forceShakeForTabletMode || shakeTouchpadEnabled || !"OFF".equals(sensorShakeAction) || !"OFF".equals(sensorFaceDownMode) || sensorNightAuto;
         boolean needProx = !"OFF".equals(sensorWaveAction);
         boolean needLight = sensorNightAuto;
         if (!needAccel && !needProx && !needLight) return;
@@ -836,9 +842,9 @@ public final class RemoteControlView extends LinearLayout {
 
                 // 3. Deliberate hard shake detection
                 if (!faceDownActive) {
-                    if (shakeTouchpadEnabled || !"OFF".equals(sensorShakeAction)) {
+                    if (forceShakeForTabletMode || shakeTouchpadEnabled || !"OFF".equals(sensorShakeAction)) {
                         float magSq = ax * ax + ay * ay + az * az;
-                        if (shakeTouchpadEnabled) {
+                        if (forceShakeForTabletMode || shakeTouchpadEnabled) {
                             float thrMs2 = (float) (SHAKE_TP_G[shakeTouchpadLevel] * 9.81d);
                             if (magSq >= (thrMs2 * thrMs2) && (now - lastShakeTouchpadMs) > 1100) {
                                 lastShakeTouchpadMs = now;

@@ -66,6 +66,8 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     private RotatableRootFrameLayout rootContainer;
     private FullTouchpadView fullTouchpadView;
     private boolean fullTouchpadActive = false;
+    private TabletCursorView tabletCursorView;
+    private boolean tabletModeActive = false;
 
     private LinearLayout floatingMenuPanel;
     private FloatingMenuDotView floatingDot;
@@ -373,6 +375,10 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
 
             @Override
             public void onToggleFullTouchpad(boolean toggleOrOpen, boolean forceState) {
+                if (tabletModeActive && !forceState) {
+                    setTabletModeActive(false);
+                    return;
+                }
                 boolean next = forceState ? toggleOrOpen : !fullTouchpadActive;
                 setFullTouchpadActive(next);
             }
@@ -504,6 +510,17 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         });
         row2.addView(btnMenuFullTp, tabLp());
 
+        Button btnMenuTablet = makeTabBtn("平板模式");
+        btnMenuTablet.setBackgroundColor(0xFFBE123C);
+        btnMenuTablet.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setMenuExpanded(false);
+                setTabletModeActive(true);
+            }
+        });
+        row2.addView(btnMenuTablet, tabLp());
+
         btnMenuSettings = makeTabBtn("设置");
         btnMenuSettings.setBackgroundColor(0xFF334155);
         btnMenuSettings.setOnClickListener(new View.OnClickListener() {
@@ -613,6 +630,12 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         root.addView(fullTouchpadView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        // Full-Screen Root Xiaomi Pad Cursor Touchpad (locked Back key; exit ONLY by shaking)
+        tabletCursorView = new TabletCursorView(this);
+        tabletCursorView.setVisibility(View.GONE);
+        root.addView(tabletCursorView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
         setContentView(root);
         switchTab(TAB_TOUCHPAD);
         onRemoteStatusChanged();
@@ -687,8 +710,44 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         Toast.makeText(this, active ? "已切换：全屏电脑触摸板（点右上「返回」或再甩一下退出）" : "已返回：主远控界面", Toast.LENGTH_SHORT).show();
     }
 
+    private void setTabletModeActive(boolean active) {
+        tabletModeActive = active;
+        if (active) {
+            setMenuExpanded(false);
+            if (fullTouchpadActive) {
+                fullTouchpadActive = false;
+                if (fullTouchpadView != null) fullTouchpadView.setVisibility(View.GONE);
+            }
+            if (tabletCursorView != null) {
+                tabletCursorView.setVisibility(View.VISIBLE);
+                tabletCursorView.startSession();
+            }
+            if (remoteView != null) remoteView.setForceShakeForTabletMode(true);
+        } else {
+            if (tabletCursorView != null) {
+                tabletCursorView.stopSession();
+                tabletCursorView.setVisibility(View.GONE);
+            }
+            if (remoteView != null) remoteView.setForceShakeForTabletMode(false);
+        }
+        if (floatingDot != null) {
+            floatingDot.setVisibility(active ? View.GONE : View.VISIBLE);
+        }
+        if (trafficLightDot != null) {
+            trafficLightDot.setVisibility(active ? View.GONE : View.VISIBLE);
+        }
+        pokeActiveBrightness();
+        Toast.makeText(this, active
+                ? "已进入：小米平板光标模式（返回键已锁死，甩一下手机退出）"
+                : "已甩动退出：平板光标模式", Toast.LENGTH_SHORT).show();
+    }
+
     @Override
     public void onBackPressed() {
+        if (tabletModeActive) {
+            Toast.makeText(this, "平板模式已锁死返回键，请甩一下手机退出", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (fullTouchpadActive) {
             setFullTouchpadActive(false);
             return;
@@ -797,6 +856,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         uiHandler.removeCallbacks(tickRunnable);
         uiHandler.removeCallbacks(autoHideMenuRunnable);
         uiHandler.removeCallbacks(idleDimRunnable);
+        if (tabletCursorView != null) { try { tabletCursorView.stopSession(); } catch (Throwable ignored) {} }
         try { unregisterReceiver(batteryReceiver); } catch (Throwable ignored) {}
         if (sunflowerView != null) sunflowerView.stopStreaming();
         if (remoteHub != null) remoteHub.stop();
