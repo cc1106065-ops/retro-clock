@@ -37,7 +37,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.2.4";
+    private static final String APP_VER_NAME = "v3.2.5";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -94,12 +94,34 @@ public final class RemoteControlView extends LinearLayout {
     private int voiceZoneHeight = 96;
     private boolean voiceZoneLocked = false;
 
+    // Screen orientation (180° inverted so top USB port sits at bottom)
+    private boolean screenInverted180 = false;
+
+    // Independent Full-Screen Touchpad settings (separate from old sensor shortcuts)
+    private static final String[] SHAKE_TP_NAMES = { "较轻 (2.25G)", "标准使劲 (2.65G·推荐)", "超使劲 (3.15G·最防误触)" };
+    private static final double[] SHAKE_TP_G = { 2.25d, 2.65d, 3.15d };
+    private static final String[] TP_SPEED_NAMES = { "慢速 (1.3x)", "标准 (2.0x·推荐)", "快速 (2.8x)", "极快 (3.8x)" };
+    private static final float[] TP_SPEED_VALS = { 1.3f, 2.0f, 2.8f, 3.8f };
+    private static final String[] TP_ACT_CODES = { "MOUSE_LEFT", "MOUSE_DBL", "MOUSE_RIGHT", "ENTER", "BACKSPACE", "COPY", "PASTE", "ESC", "NONE" };
+    private static final String[] TP_ACT_LABELS = { "鼠标左键单击", "鼠标左键双击", "鼠标右键单击", "回车 (Enter)", "退格 (Backspace)", "复制 (Ctrl+C)", "粘贴 (Ctrl+V)", "退出 (Esc)", "无动作" };
+
+    private boolean shakeTouchpadEnabled = true;
+    private int shakeTouchpadLevel = 1;
+    private int tpSpeedLevel = 1;
+    private String tpSingleCode = "MOUSE_LEFT";
+    private String tpDoubleCode = "MOUSE_DBL";
+    private String tpLongCode = "MOUSE_RIGHT";
+    private long lastShakeTouchpadMs = 0L;
+
     // Sensor shortcut & night auto-dim/motion-wake state
     public interface SensorBrightnessCallback {
         void onSensorDim(boolean ultraDark);
         void onSensorWake();
         boolean isScreenDimmed();
         void onManualBrightness(float brightness);
+        void onScreenInvertChanged(boolean inverted);
+        void onToggleFullTouchpad(boolean toggleOrOpen, boolean forceState);
+        void onTouchpadConfigChanged();
     }
 
     private static final String[] MIC_GAIN_NAMES = {
@@ -198,6 +220,15 @@ public final class RemoteControlView extends LinearLayout {
         hub.setMicGain(MIC_GAIN_VALS[micGainLevel]);
         manualBrightLevel = prefs.getInt("manual_bright_level", 4);
         if (manualBrightLevel < 0 || manualBrightLevel >= BRIGHT_VALS.length) manualBrightLevel = 4;
+        screenInverted180 = prefs.getBoolean("screen_inverted_180", false);
+        shakeTouchpadEnabled = prefs.getBoolean("shake_touchpad_enabled", true);
+        shakeTouchpadLevel = prefs.getInt("shake_touchpad_level", 1);
+        if (shakeTouchpadLevel < 0 || shakeTouchpadLevel >= SHAKE_TP_G.length) shakeTouchpadLevel = 1;
+        tpSpeedLevel = prefs.getInt("tp_speed_level", 1);
+        if (tpSpeedLevel < 0 || tpSpeedLevel >= TP_SPEED_VALS.length) tpSpeedLevel = 1;
+        tpSingleCode = prefs.getString("tp_single_code", "MOUSE_LEFT");
+        tpDoubleCode = prefs.getString("tp_double_code", "MOUSE_DBL");
+        tpLongCode = prefs.getString("tp_long_code", "MOUSE_RIGHT");
         sensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
         if (sensorManager != null) {
             accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
@@ -504,7 +535,7 @@ public final class RemoteControlView extends LinearLayout {
     public void startSensors() {
         if (sensorManager == null) return;
         if (sensorsRegistered) stopSensors();
-        boolean needAccel = !"OFF".equals(sensorShakeAction) || !"OFF".equals(sensorFaceDownMode) || sensorNightAuto;
+        boolean needAccel = shakeTouchpadEnabled || !"OFF".equals(sensorShakeAction) || !"OFF".equals(sensorFaceDownMode) || sensorNightAuto;
         boolean needProx = !"OFF".equals(sensorWaveAction);
         boolean needLight = sensorNightAuto;
         if (!needAccel && !needProx && !needLight) return;
@@ -800,12 +831,30 @@ public final class RemoteControlView extends LinearLayout {
                 lastAz = az;
                 hasLastAccel = true;
 
-                // 3. Deliberate shake / flick detection
-                if (!faceDownActive && !"OFF".equals(sensorShakeAction)) {
-                    double gForce = Math.sqrt(ax * ax + ay * ay + az * az) / 9.81d;
-                    if (gForce >= 2.35d && (now - lastShakeTriggerMs) > 1200) {
-                        lastShakeTriggerMs = now;
-                        executeSensorAction("甩动", sensorShakeAction);
+                // 3. Deliberate hard shake detection
+                if (!faceDownActive) {
+                    if (shakeTouchpadEnabled || !"OFF".equals(sensorShakeAction)) {
+                        double gForce = Math.sqrt(ax * ax + ay * ay + az * az) / 9.81d;
+                        if (shakeTouchpadEnabled) {
+                            double thr = SHAKE_TP_G[shakeTouchpadLevel];
+                            if (gForce >= thr && (now - lastShakeTouchpadMs) > 1100) {
+                                lastShakeTouchpadMs = now;
+                                post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        try {
+                                            vibrateMs(42L);
+                                            if (sensorBrightnessCb != null) {
+                                                sensorBrightnessCb.onToggleFullTouchpad(false, false);
+                                            }
+                                        } catch (Throwable ignored) {}
+                                    }
+                                });
+                            }
+                        } else if (gForce >= 2.35d && (now - lastShakeTriggerMs) > 1200) {
+                            lastShakeTriggerMs = now;
+                            executeSensorAction("甩动", sensorShakeAction);
+                        }
                     }
                 }
             }
@@ -814,6 +863,158 @@ public final class RemoteControlView extends LinearLayout {
 
     public float getManualBrightness() {
         return BRIGHT_VALS[manualBrightLevel];
+    }
+
+    public boolean isScreenInverted180() {
+        return screenInverted180;
+    }
+
+    public void applyTouchpadConfig(FullTouchpadView v) {
+        if (v != null) {
+            v.applyConfig(tpSingleCode, tpDoubleCode, tpLongCode, TP_SPEED_VALS[tpSpeedLevel], shakeTouchpadEnabled);
+        }
+    }
+
+    public void openTouchpadSettingsDialog() {
+        showFullTouchpadConfigMenu(false);
+    }
+
+    private void showScreenOrientationPicker() {
+        String[] opts = new String[] {
+                "正方向 (常规竖屏 · 数据线在顶部)" + (!screenInverted180 ? "  [当前]" : ""),
+                "反方向 (180°倒置 · 数据线在底部)" + (screenInverted180 ? "  [当前]" : "")
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle("屏幕方向设置");
+        b.setItems(opts, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                boolean nextInv = (which == 1);
+                screenInverted180 = nextInv;
+                prefs.edit().putBoolean("screen_inverted_180", screenInverted180).commit();
+                if (sensorBrightnessCb != null) {
+                    sensorBrightnessCb.onScreenInvertChanged(screenInverted180);
+                }
+                vibrateAction(false);
+                Toast.makeText(ctx, screenInverted180 ? "已切换为：反方向 180°倒置（数据线在底部）" : "已切换为：正方向（数据线在顶部）", Toast.LENGTH_SHORT).show();
+                showGestureConfigMenu();
+            }
+        });
+        b.setNegativeButton("返回设置", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) { showGestureConfigMenu(); }
+        });
+        b.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override public void onCancel(DialogInterface d) { showGestureConfigMenu(); }
+        });
+        b.show();
+    }
+
+    private void showTouchpadActionPicker(String title, final String prefKey, final int slot, final boolean returnToMainSettings) {
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle(title);
+        b.setItems(TP_ACT_LABELS, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (which >= 0 && which < TP_ACT_CODES.length) {
+                    String code = TP_ACT_CODES[which];
+                    if (slot == 0) tpSingleCode = code;
+                    else if (slot == 1) tpDoubleCode = code;
+                    else tpLongCode = code;
+                    prefs.edit().putString(prefKey, code).commit();
+                    if (sensorBrightnessCb != null) sensorBrightnessCb.onTouchpadConfigChanged();
+                    vibrateAction(false);
+                }
+                showFullTouchpadConfigMenu(returnToMainSettings);
+            }
+        });
+        b.setNegativeButton("返回", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) { showFullTouchpadConfigMenu(returnToMainSettings); }
+        });
+        b.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override public void onCancel(DialogInterface d) { showFullTouchpadConfigMenu(returnToMainSettings); }
+        });
+        b.show();
+    }
+
+    private void showFullTouchpadConfigMenu(final boolean returnToMainSettings) {
+        String[] items = new String[] {
+                "立即进入【全屏电脑触摸板】",
+                "使劲甩动切换触摸板 (当前: " + (shakeTouchpadEnabled ? "已开启" : "已关闭") + ")",
+                "甩动触发力度 (当前: " + SHAKE_TP_NAMES[shakeTouchpadLevel] + ")",
+                "触摸板指针速度 (当前: " + TP_SPEED_NAMES[tpSpeedLevel] + ")",
+                "触摸板【单击】 (当前: " + FullTouchpadView.shortLabelForAction(tpSingleCode) + ")",
+                "触摸板【双击】 (当前: " + FullTouchpadView.shortLabelForAction(tpDoubleCode) + ")",
+                "触摸板【长按】 (当前: " + FullTouchpadView.shortLabelForAction(tpLongCode) + ")"
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle("全屏电脑触摸板 · 独立设置");
+        b.setItems(items, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (which == 0) {
+                    vibrateAction(false);
+                    if (sensorBrightnessCb != null) sensorBrightnessCb.onToggleFullTouchpad(true, true);
+                } else if (which == 1) {
+                    shakeTouchpadEnabled = !shakeTouchpadEnabled;
+                    prefs.edit().putBoolean("shake_touchpad_enabled", shakeTouchpadEnabled).commit();
+                    startSensors();
+                    if (sensorBrightnessCb != null) sensorBrightnessCb.onTouchpadConfigChanged();
+                    vibrateAction(false);
+                    Toast.makeText(ctx, shakeTouchpadEnabled ? "已开启：使劲甩动一下呼出/退出全屏触摸板" : "已关闭甩动切换触摸板", Toast.LENGTH_SHORT).show();
+                    showFullTouchpadConfigMenu(returnToMainSettings);
+                } else if (which == 2) {
+                    AlertDialog.Builder sb = new AlertDialog.Builder(ctx);
+                    sb.setTitle("甩动触发力度");
+                    sb.setItems(SHAKE_TP_NAMES, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int w) {
+                            if (w >= 0 && w < SHAKE_TP_G.length) {
+                                shakeTouchpadLevel = w;
+                                prefs.edit().putInt("shake_touchpad_level", w).commit();
+                                vibrateAction(false);
+                            }
+                            showFullTouchpadConfigMenu(returnToMainSettings);
+                        }
+                    });
+                    sb.setNegativeButton("返回", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) { showFullTouchpadConfigMenu(returnToMainSettings); }
+                    });
+                    sb.show();
+                } else if (which == 3) {
+                    AlertDialog.Builder spb = new AlertDialog.Builder(ctx);
+                    spb.setTitle("触摸板指针移动速度");
+                    spb.setItems(TP_SPEED_NAMES, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int w) {
+                            if (w >= 0 && w < TP_SPEED_VALS.length) {
+                                tpSpeedLevel = w;
+                                prefs.edit().putInt("tp_speed_level", w).commit();
+                                if (sensorBrightnessCb != null) sensorBrightnessCb.onTouchpadConfigChanged();
+                                vibrateAction(false);
+                            }
+                            showFullTouchpadConfigMenu(returnToMainSettings);
+                        }
+                    });
+                    spb.setNegativeButton("返回", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) { showFullTouchpadConfigMenu(returnToMainSettings); }
+                    });
+                    spb.show();
+                } else if (which == 4) {
+                    showTouchpadActionPicker("触摸板【单击】动作", "tp_single_code", 0, returnToMainSettings);
+                } else if (which == 5) {
+                    showTouchpadActionPicker("触摸板【双击】动作", "tp_double_code", 1, returnToMainSettings);
+                } else if (which == 6) {
+                    showTouchpadActionPicker("触摸板【长按】动作", "tp_long_code", 2, returnToMainSettings);
+                }
+            }
+        });
+        b.setNegativeButton(returnToMainSettings ? "返回设置" : "完成", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) { if (returnToMainSettings) showGestureConfigMenu(); }
+        });
+        b.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override public void onCancel(DialogInterface d) { if (returnToMainSettings) showGestureConfigMenu(); }
+        });
+        b.show();
     }
 
     private void showMicGainPicker(final boolean returnToSettings) {
@@ -869,6 +1070,8 @@ public final class RemoteControlView extends LinearLayout {
 
     private void showGestureConfigMenu() {
         String[] items = new String[] {
+                "屏幕方向 (当前: " + (screenInverted180 ? "反方向 180°·线在下" : "正方向·线在上") + ")",
+                "全屏电脑触摸板设置 (甩动呼出: " + (shakeTouchpadEnabled ? "开" : "关") + ")",
                 "屏幕亮度手动调节 (当前: " + BRIGHT_NAMES[manualBrightLevel] + ")",
                 "麦克风收音灵敏度 (当前: " + (micGainLevel + 1) + "档 · " + MIC_GAIN_VALS[micGainLevel] + "x)",
                 "固定语音区高度 (当前: " + (voiceZoneLocked ? "已固定·防误拖" : "可拖动调节") + ")",
@@ -889,10 +1092,14 @@ public final class RemoteControlView extends LinearLayout {
             @Override
             public void onClick(DialogInterface dialog, int which) {
                 if (which == 0) {
-                    showManualBrightnessPicker();
+                    showScreenOrientationPicker();
                 } else if (which == 1) {
-                    showMicGainPicker(true);
+                    showFullTouchpadConfigMenu(true);
                 } else if (which == 2) {
+                    showManualBrightnessPicker();
+                } else if (which == 3) {
+                    showMicGainPicker(true);
+                } else if (which == 4) {
                     voiceZoneLocked = !voiceZoneLocked;
                     prefs.edit().putBoolean("voice_zone_locked", voiceZoneLocked).commit();
                     if (liveMicOverlay != null) liveMicOverlay.invalidate();
@@ -901,24 +1108,24 @@ public final class RemoteControlView extends LinearLayout {
                             ? ("已固定语音区高度 (" + voiceZoneHeight + "px)，点击说话不会再误拖")
                             : "已解锁语音区高度，可拖动顶边横条自由调节", Toast.LENGTH_SHORT).show();
                     showGestureConfigMenu();
-                } else if (which == 3) {
-                    showVoiceHeightPicker();
-                } else if (which == 4) {
-                    showSensorConfigMenu();
                 } else if (which == 5) {
+                    showVoiceHeightPicker();
+                } else if (which == 6) {
+                    showSensorConfigMenu();
+                } else if (which == 7) {
                     powerSaveEnabled = !powerSaveEnabled;
                     prefs.edit().putBoolean("power_save_dim_v2", powerSaveEnabled).commit();
                     vibrateAction(false);
                     if (!powerSaveEnabled && sensorBrightnessCb != null) sensorBrightnessCb.onSensorWake();
                     Toast.makeText(ctx, powerSaveEnabled ? "已开启：15秒无操作自动降亮度省电" : "已关闭省电降亮度：保持常亮", Toast.LENGTH_SHORT).show();
                     showGestureConfigMenu();
-                } else if (which == 6) {
-                    showBatteryFontPicker();
-                } else if (which == 7) {
-                    showVibrationPicker();
                 } else if (which == 8) {
-                    showSlideVibrationPicker();
+                    showBatteryFontPicker();
                 } else if (which == 9) {
+                    showVibrationPicker();
+                } else if (which == 10) {
+                    showSlideVibrationPicker();
+                } else if (which == 11) {
                     showCommandPicker("设置【单击】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
@@ -927,7 +1134,7 @@ public final class RemoteControlView extends LinearLayout {
                             controlPad.invalidate();
                         }
                     }, new Runnable() { @Override public void run() { showGestureConfigMenu(); } });
-                } else if (which == 10) {
+                } else if (which == 12) {
                     showCommandPicker("设置【双击】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
@@ -936,7 +1143,7 @@ public final class RemoteControlView extends LinearLayout {
                             controlPad.invalidate();
                         }
                     }, new Runnable() { @Override public void run() { showGestureConfigMenu(); } });
-                } else if (which == 11) {
+                } else if (which == 13) {
                     showCommandPicker("设置【长按】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
@@ -945,7 +1152,7 @@ public final class RemoteControlView extends LinearLayout {
                             controlPad.invalidate();
                         }
                     }, new Runnable() { @Override public void run() { showGestureConfigMenu(); } });
-                } else if (which == 12) {
+                } else if (which == 14) {
                     triggerOtaCheck();
                 }
             }
@@ -1724,7 +1931,7 @@ public final class RemoteControlView extends LinearLayout {
                 return true;
             } else if (act == MotionEvent.ACTION_MOVE) {
                 if (draggingResize && !voiceZoneLocked) {
-                    int delta = Math.round(dragStartRawY - ev.getRawY());
+                    int delta = Math.round(screenInverted180 ? (ev.getRawY() - dragStartRawY) : (dragStartRawY - ev.getRawY()));
                     applyVoiceZoneHeight(dragStartHeight + delta, false);
                 }
                 return true;

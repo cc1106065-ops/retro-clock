@@ -63,6 +63,9 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     private SunflowerCanvasView sunflowerView;
     private ToolboxView toolboxView;
     private FrameLayout contentFrame;
+    private RotatableRootFrameLayout rootContainer;
+    private FullTouchpadView fullTouchpadView;
+    private boolean fullTouchpadActive = false;
 
     private LinearLayout floatingMenuPanel;
     private FloatingMenuDotView floatingDot;
@@ -254,8 +257,9 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         });
         lanServer.start();
 
-        // Full-screen FrameLayout root so content gets 100% height when menu is collapsed
-        FrameLayout root = new FrameLayout(this);
+        // Full-screen RotatableRootFrameLayout so software 180° flip works reliably on Android 2.3.5
+        rootContainer = new RotatableRootFrameLayout(this);
+        FrameLayout root = rootContainer;
         root.setBackgroundColor(0xFF090E1A);
 
         contentFrame = new FrameLayout(this);
@@ -358,9 +362,30 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
                 screenDimmed = false;
                 applyWindowBrightness(currentBrightness);
             }
+
+            @Override
+            public void onScreenInvertChanged(boolean inverted) {
+                if (rootContainer != null) {
+                    rootContainer.setInverted180(inverted);
+                }
+            }
+
+            @Override
+            public void onToggleFullTouchpad(boolean toggleOrOpen, boolean forceState) {
+                boolean next = forceState ? toggleOrOpen : !fullTouchpadActive;
+                setFullTouchpadActive(next);
+            }
+
+            @Override
+            public void onTouchpadConfigChanged() {
+                if (fullTouchpadView != null && remoteView != null) {
+                    remoteView.applyTouchpadConfig(fullTouchpadView);
+                }
+            }
         });
         currentBrightness = remoteView.getManualBrightness();
         applyWindowBrightness(currentBrightness);
+        rootContainer.setInverted180(remoteView.isScreenInverted180());
         remoteView.setOtaButtonCallback(new RemoteControlView.OtaButtonCallback() {
             @Override
             public void onOtaLabelChanged(String label, int bgColor) {
@@ -467,6 +492,17 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         });
         row2.addView(btnMenuPadMode, tabLp());
 
+        Button btnMenuFullTp = makeTabBtn("全屏板");
+        btnMenuFullTp.setBackgroundColor(0xFF0284C7);
+        btnMenuFullTp.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setMenuExpanded(false);
+                setFullTouchpadActive(true);
+            }
+        });
+        row2.addView(btnMenuFullTp, tabLp());
+
         btnMenuSettings = makeTabBtn("设置");
         btnMenuSettings.setBackgroundColor(0xFF334155);
         btnMenuSettings.setOnClickListener(new View.OnClickListener() {
@@ -560,6 +596,22 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             }
         });
 
+        // Full-Screen Touchpad Overlay (toggled by hard shake or menu; inherits 180° flip automatically)
+        fullTouchpadView = new FullTouchpadView(this, remoteHub, new FullTouchpadView.Callback() {
+            @Override
+            public void onExitTouchpad() {
+                setFullTouchpadActive(false);
+            }
+            @Override
+            public void onOpenTouchpadSettings() {
+                if (remoteView != null) remoteView.openTouchpadSettingsDialog();
+            }
+        });
+        remoteView.applyTouchpadConfig(fullTouchpadView);
+        fullTouchpadView.setVisibility(View.GONE);
+        root.addView(fullTouchpadView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
         setContentView(root);
         switchTab(TAB_TOUCHPAD);
         onRemoteStatusChanged();
@@ -611,6 +663,36 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         if (expand) {
             uiHandler.postDelayed(autoHideMenuRunnable, MENU_AUTO_HIDE_MS);
         }
+    }
+
+    private void setFullTouchpadActive(boolean active) {
+        fullTouchpadActive = active;
+        if (active) {
+            setMenuExpanded(false);
+            if (fullTouchpadView != null && remoteView != null) {
+                remoteView.applyTouchpadConfig(fullTouchpadView);
+            }
+        }
+        if (fullTouchpadView != null) {
+            fullTouchpadView.setVisibility(active ? View.VISIBLE : View.GONE);
+        }
+        if (floatingDot != null) {
+            floatingDot.setVisibility(active ? View.GONE : View.VISIBLE);
+        }
+        if (trafficLightDot != null) {
+            trafficLightDot.setVisibility(active ? View.GONE : View.VISIBLE);
+        }
+        pokeActiveBrightness();
+        Toast.makeText(this, active ? "已切换：全屏电脑触摸板（点右上「返回」或再甩一下退出）" : "已返回：主远控界面", Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (fullTouchpadActive) {
+            setFullTouchpadActive(false);
+            return;
+        }
+        super.onBackPressed();
     }
 
     private void switchTab(int tab) {
@@ -805,7 +887,9 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
                 dragging = false;
                 return true;
             } else if (action == MotionEvent.ACTION_MOVE) {
-                float dy = event.getRawY() - downRawY;
+                float dy = (rootContainer != null && rootContainer.isInverted180())
+                        ? (downRawY - event.getRawY())
+                        : (event.getRawY() - downRawY);
                 if (!dragging && Math.abs(dy) > 10f) {
                     dragging = true;
                 }
@@ -880,6 +964,57 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
                 }
             }
             return true;
+        }
+    }
+
+    /**
+     * Software 180° rotatable root container: works reliably on Android 2.3.5
+     * without ROM reverse-portrait support or Activity restart.
+     */
+    private final class RotatableRootFrameLayout extends FrameLayout {
+        private boolean inverted180 = false;
+
+        RotatableRootFrameLayout(Context ctx) {
+            super(ctx);
+        }
+
+        void setInverted180(boolean inv) {
+            if (this.inverted180 != inv) {
+                this.inverted180 = inv;
+                invalidate();
+            }
+        }
+
+        boolean isInverted180() {
+            return inverted180;
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            if (inverted180) {
+                canvas.save();
+                canvas.rotate(180f, getWidth() * 0.5f, getHeight() * 0.5f);
+                super.dispatchDraw(canvas);
+                canvas.restore();
+            } else {
+                super.dispatchDraw(canvas);
+            }
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent ev) {
+            if (inverted180 && ev != null) {
+                int w = getWidth();
+                int h = getHeight();
+                if (w > 0 && h > 0) {
+                    MotionEvent copy = MotionEvent.obtain(ev);
+                    copy.setLocation(w - ev.getX(), h - ev.getY());
+                    boolean handled = super.dispatchTouchEvent(copy);
+                    copy.recycle();
+                    return handled;
+                }
+            }
+            return super.dispatchTouchEvent(ev);
         }
     }
 }
