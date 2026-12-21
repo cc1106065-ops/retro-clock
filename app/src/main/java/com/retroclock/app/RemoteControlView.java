@@ -37,7 +37,7 @@ public final class RemoteControlView extends LinearLayout {
     }
 
     private static final String PREFS_NAME = "retro_remote_prefs";
-    private static final String APP_VER_NAME = "v3.2.13";
+    private static final String APP_VER_NAME = "v3.2.25";
 
     private static final String[] VIBE_NAMES = { "关闭", "轻柔", "中等", "强烈", "超强" };
     private static final long[] VIBE_MS = { 0L, 18L, 36L, 65L, 100L };
@@ -84,6 +84,11 @@ public final class RemoteControlView extends LinearLayout {
 
     private boolean scrollPadMode = true;
     private final String[] leftCodes = new String[3];
+    private boolean leftTouchpadMode = false;
+    private String leftPadSingleCode = "ENTER";
+    private String leftPadDoubleCode = "BACKSPACE";
+    private String leftPadUpCode = "SELECT_ALL";
+    private String leftPadDownCode = "SELECT_ALL";
     private String singleTapCode;
     private String doubleTapCode;
     private String longPressCode;
@@ -212,6 +217,11 @@ public final class RemoteControlView extends LinearLayout {
         leftCodes[0] = prefs.getString("left_btn_0", "BACKSPACE");
         leftCodes[1] = prefs.getString("left_btn_1", "COPY");
         leftCodes[2] = prefs.getString("left_btn_2", "SELECT_ALL");
+        leftTouchpadMode = prefs.getBoolean("left_touchpad_mode", false);
+        leftPadSingleCode = prefs.getString("lpad_single", "ENTER");
+        leftPadDoubleCode = prefs.getString("lpad_double", "BACKSPACE");
+        leftPadUpCode = prefs.getString("lpad_up", "SELECT_ALL");
+        leftPadDownCode = prefs.getString("lpad_down", "SELECT_ALL");
         singleTapCode = prefs.getString("gesture_single", "SMART_COPY_ENTER");
         doubleTapCode = prefs.getString("gesture_double", "PASTE");
         longPressCode = prefs.getString("gesture_long", "SCREENSHOT_WINDOW");
@@ -1101,9 +1111,75 @@ public final class RemoteControlView extends LinearLayout {
         b.show();
     }
 
+    private void showLeftTouchpadConfigMenu() {
+        String[] items = new String[] {
+                "左触摸板模式 (当前: " + (leftTouchpadMode ? "已开启" : "关闭·三键模式") + ")",
+                "左板 · 单击指令 (当前: " + shortForCode(leftPadSingleCode) + ")",
+                "左板 · 双击指令 (当前: " + shortForCode(leftPadDoubleCode) + ")",
+                "左板 · 往上滑指令 (当前: " + shortForCode(leftPadUpCode) + ")",
+                "左板 · 往下滑指令 (当前: " + shortForCode(leftPadDownCode) + ")"
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle("左触摸板模式与手势");
+        b.setItems(items, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if (which == 0) {
+                    leftTouchpadMode = !leftTouchpadMode;
+                    prefs.edit().putBoolean("left_touchpad_mode", leftTouchpadMode).commit();
+                    if (leftSelector != null) leftSelector.invalidate();
+                    vibrateAction(false);
+                    Toast.makeText(ctx, leftTouchpadMode ? "已开启左触摸板模式" : "已切回经典三键模式", Toast.LENGTH_SHORT).show();
+                    showLeftTouchpadConfigMenu();
+                } else if (which == 1) {
+                    showCommandPicker("左板 · 单击指令", new CommandSelected() {
+                        @Override public void onSelected(String code) {
+                            leftPadSingleCode = code;
+                            prefs.edit().putString("lpad_single", code).commit();
+                            if (leftSelector != null) leftSelector.invalidate();
+                            showLeftTouchpadConfigMenu();
+                        }
+                    });
+                } else if (which == 2) {
+                    showCommandPicker("左板 · 双击指令", new CommandSelected() {
+                        @Override public void onSelected(String code) {
+                            leftPadDoubleCode = code;
+                            prefs.edit().putString("lpad_double", code).commit();
+                            if (leftSelector != null) leftSelector.invalidate();
+                            showLeftTouchpadConfigMenu();
+                        }
+                    });
+                } else if (which == 3) {
+                    showCommandPicker("左板 · 往上滑指令", new CommandSelected() {
+                        @Override public void onSelected(String code) {
+                            leftPadUpCode = code;
+                            prefs.edit().putString("lpad_up", code).commit();
+                            if (leftSelector != null) leftSelector.invalidate();
+                            showLeftTouchpadConfigMenu();
+                        }
+                    });
+                } else if (which == 4) {
+                    showCommandPicker("左板 · 往下滑指令", new CommandSelected() {
+                        @Override public void onSelected(String code) {
+                            leftPadDownCode = code;
+                            prefs.edit().putString("lpad_down", code).commit();
+                            if (leftSelector != null) leftSelector.invalidate();
+                            showLeftTouchpadConfigMenu();
+                        }
+                    });
+                }
+            }
+        });
+        b.setNegativeButton("返回设置", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int w) { showGestureConfigMenu(); }
+        });
+        b.show();
+    }
+
     private void showGestureConfigMenu() {
         String[] items = new String[] {
                 "屏幕方向 (当前: " + (screenInverted180 ? "反方向 180°·线在下" : "正方向·线在上") + ")",
+                "左触摸板模式与手势 (当前: " + (leftTouchpadMode ? "已开启" : "关闭·三键模式") + ")",
                 "全屏电脑触摸板设置 (甩动呼出: " + (shakeTouchpadEnabled ? "开" : "关") + ")",
                 "屏幕亮度手动调节 (当前: " + BRIGHT_NAMES[manualBrightLevel] + ")",
                 "麦克风收音灵敏度 (当前: " + (micGainLevel + 1) + "档 · " + MIC_GAIN_VALS[micGainLevel] + "x)",
@@ -1127,12 +1203,14 @@ public final class RemoteControlView extends LinearLayout {
                 if (which == 0) {
                     showScreenOrientationPicker();
                 } else if (which == 1) {
-                    showFullTouchpadConfigMenu(true);
+                    showLeftTouchpadConfigMenu();
                 } else if (which == 2) {
-                    showManualBrightnessPicker();
+                    showFullTouchpadConfigMenu(true);
                 } else if (which == 3) {
-                    showMicGainPicker(true);
+                    showManualBrightnessPicker();
                 } else if (which == 4) {
+                    showMicGainPicker(true);
+                } else if (which == 5) {
                     voiceZoneLocked = !voiceZoneLocked;
                     prefs.edit().putBoolean("voice_zone_locked", voiceZoneLocked).commit();
                     if (liveMicOverlay != null) liveMicOverlay.invalidate();
@@ -1141,11 +1219,11 @@ public final class RemoteControlView extends LinearLayout {
                             ? ("已固定语音区高度 (" + voiceZoneHeight + "px)，点击说话不会再误拖")
                             : "已解锁语音区高度，可拖动顶边横条自由调节", Toast.LENGTH_SHORT).show();
                     showGestureConfigMenu();
-                } else if (which == 5) {
-                    showVoiceHeightPicker();
                 } else if (which == 6) {
-                    showSensorConfigMenu();
+                    showVoiceHeightPicker();
                 } else if (which == 7) {
+                    showSensorConfigMenu();
+                } else if (which == 9) {
                     powerSaveEnabled = !powerSaveEnabled;
                     prefs.edit().putBoolean("power_save_dim_v2", powerSaveEnabled).commit();
                     vibrateAction(false);
@@ -1154,11 +1232,11 @@ public final class RemoteControlView extends LinearLayout {
                     showGestureConfigMenu();
                 } else if (which == 8) {
                     showBatteryFontPicker();
-                } else if (which == 9) {
-                    showVibrationPicker();
                 } else if (which == 10) {
-                    showSlideVibrationPicker();
+                    showVibrationPicker();
                 } else if (which == 11) {
+                    showSlideVibrationPicker();
+                } else if (which == 12) {
                     showCommandPicker("设置【单击】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
@@ -1167,7 +1245,7 @@ public final class RemoteControlView extends LinearLayout {
                             controlPad.invalidate();
                         }
                     }, new Runnable() { @Override public void run() { showGestureConfigMenu(); } });
-                } else if (which == 12) {
+                } else if (which == 13) {
                     showCommandPicker("设置【双击】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
@@ -1176,7 +1254,7 @@ public final class RemoteControlView extends LinearLayout {
                             controlPad.invalidate();
                         }
                     }, new Runnable() { @Override public void run() { showGestureConfigMenu(); } });
-                } else if (which == 13) {
+                } else if (which == 14) {
                     showCommandPicker("设置【长按】功能", new CommandSelected() {
                         @Override
                         public void onSelected(String code) {
@@ -1185,7 +1263,7 @@ public final class RemoteControlView extends LinearLayout {
                             controlPad.invalidate();
                         }
                     }, new Runnable() { @Override public void run() { showGestureConfigMenu(); } });
-                } else if (which == 14) {
+                } else if (which == 15) {
                     triggerOtaCheck();
                 }
             }
@@ -1298,6 +1376,15 @@ public final class RemoteControlView extends LinearLayout {
         private boolean moved = false;
         private boolean longTriggered = false;
         private boolean canceledBySlideOut = false;
+        private boolean padSwiped = false;
+        private long padLastTapUpMs = 0L;
+        private final Runnable padSingleTapRun = new Runnable() {
+            @Override
+            public void run() {
+                padLastTapUpMs = 0L;
+                executeCommand(leftPadSingleCode, false);
+            }
+        };
 
         private final Runnable longCustomize = new Runnable() {
             @Override
@@ -1357,6 +1444,35 @@ public final class RemoteControlView extends LinearLayout {
             int h = getHeight();
             if (w <= 0 || h <= 0) return;
 
+            if (leftTouchpadMode) {
+                cardRect.set(1.5f, 1.5f, w - 1.5f, h - 1.5f);
+                fillPaint.setColor(0xFF0E1B2A);
+                canvas.drawRoundRect(cardRect, 10f, 10f, fillPaint);
+                borderPaint.setColor(0xFF38BDF8);
+                canvas.drawRoundRect(cardRect, 10f, 10f, borderPaint);
+                float cx = w * 0.5f;
+                textPaint.setColor(0xFF38BDF8);
+                textPaint.setTextSize(13f);
+                canvas.drawText("左触摸板", cx, 22f, textPaint);
+
+                float stepY = Math.max(18f, (h - 56f) / 4f);
+                float y0 = 46f;
+                textPaint.setTextSize(11.5f);
+                textPaint.setColor(0xFF4ADE80);
+                canvas.drawText("单:" + shortForCode(leftPadSingleCode), cx, y0, textPaint);
+                textPaint.setColor(0xFFF87171);
+                canvas.drawText("双:" + shortForCode(leftPadDoubleCode), cx, y0 + stepY, textPaint);
+                textPaint.setColor(0xFF60A5FA);
+                canvas.drawText("上:" + shortForCode(leftPadUpCode), cx, y0 + stepY * 2f, textPaint);
+                textPaint.setColor(0xFFFBBF24);
+                canvas.drawText("下:" + shortForCode(leftPadDownCode), cx, y0 + stepY * 3f, textPaint);
+                textPaint.setTextSize(15f);
+
+                hintPaint.setColor(0x9994A3B8);
+                canvas.drawText("设置可改手势", cx, h - 8f, hintPaint);
+                return;
+            }
+
             float gap = 5f;
             float slotH = (h - gap * 2f) / 3f;
             float cx = w * 0.5f;
@@ -1404,6 +1520,47 @@ public final class RemoteControlView extends LinearLayout {
             int action = event.getAction() & MotionEvent.ACTION_MASK;
             float x = event.getX();
             float y = event.getY();
+
+            if (leftTouchpadMode) {
+                try {
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        downX = x;
+                        downY = y;
+                        padSwiped = false;
+                        return true;
+                    } else if (action == MotionEvent.ACTION_MOVE) {
+                        if (!padSwiped) {
+                            float dy = y - downY;
+                            if (Math.abs(dy) >= 28f) {
+                                padSwiped = true;
+                                handler.removeCallbacks(padSingleTapRun);
+                                padLastTapUpMs = 0L;
+                                if (dy < 0f) {
+                                    executeCommand(leftPadUpCode, false);
+                                } else {
+                                    executeCommand(leftPadDownCode, false);
+                                }
+                            }
+                        }
+                        return true;
+                    } else if (action == MotionEvent.ACTION_UP) {
+                        if (!padSwiped) {
+                            long now = System.currentTimeMillis();
+                            if (now - padLastTapUpMs <= 260L) {
+                                handler.removeCallbacks(padSingleTapRun);
+                                padLastTapUpMs = 0L;
+                                executeCommand(leftPadDoubleCode, false);
+                            } else {
+                                padLastTapUpMs = now;
+                                handler.removeCallbacks(padSingleTapRun);
+                                handler.postDelayed(padSingleTapRun, 260L);
+                            }
+                        }
+                        return true;
+                    }
+                } catch (Throwable ignored) {}
+                return true;
+            }
 
             if (action == MotionEvent.ACTION_DOWN) {
                 downX = x;
@@ -1859,6 +2016,9 @@ public final class RemoteControlView extends LinearLayout {
             } else {
                 voiceDictating = true;
                 hub.sendSpecialKey("VOICE_F6_START");
+                if (!hub.isMicStreaming()) {
+                    hub.sendMicStreamReq(true);
+                }
             }
             invalidate();
             return voiceDictating;
@@ -1884,13 +2044,12 @@ public final class RemoteControlView extends LinearLayout {
                 micStreamLive = true;
             }
             if (!micStreamLive) return;
-            this.audioLevel = (this.audioLevel + clamped * 3) / 4;
-            // Only animate waveform bars when actively dictating to keep Android 2.3.5 super light
-            if (!voiceDictating) return;
+            this.audioLevel = (this.audioLevel + clamped * 4) / 5;
+            if (!voiceDictating && !micStreamLive) return;
             for (int i = 0; i < WAVE_BARS - 1; i++) {
-                waveIntHist[i] = (waveIntHist[i + 1] * 92) / 100;
+                waveIntHist[i] = (waveIntHist[i + 1] * 86) / 100;
             }
-            int base = this.audioLevel < 8 ? 8 : this.audioLevel;
+            int base = this.audioLevel < 6 ? 6 : this.audioLevel;
             waveIntHist[WAVE_BARS - 1] = base;
             invalidate();
         }
@@ -2003,7 +2162,7 @@ public final class RemoteControlView extends LinearLayout {
             int waveLeft = 12;
             int waveRight = (int) (stopLeft - 8f);
             int waveBottom = h - 9;
-            int waveMaxH = Math.max(16, Math.min(32, (h * 34) / 100));
+            int waveMaxH = Math.max(26, Math.min(54, (h * 52) / 100));
             int waveTop = waveBottom - waveMaxH;
             int waveCenterY = waveBottom - (waveMaxH >> 1);
             int availW = waveRight - waveLeft;
@@ -2051,6 +2210,7 @@ public final class RemoteControlView extends LinearLayout {
                     startedOnThisDown = true;
                     vibrateMs(VIBE_MS[vibeLevel]);
                     hub.sendSpecialKey("VOICE_F6_START");
+                    if (!hub.isMicStreaming()) hub.sendMicStreamReq(true);
                     controlPad.showActionPopup("已按 F6 · 开始说话");
                     invalidate();
                 } else {

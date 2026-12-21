@@ -882,6 +882,7 @@ public final class PcRemoteHub {
 
     private void streamAudioToPc(Socket sock) {
         try { Thread.currentThread().setPriority(Thread.NORM_PRIORITY - 1); } catch (Throwable ignored) {}
+        micStreamActive = true;
         AudioRecord ar = null;
         try {
             int sampleRate = 16000;
@@ -899,6 +900,11 @@ public final class PcRemoteHub {
                 minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
                 if (minBuf <= 0) minBuf = 2048;
                 ar = new AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf * 2, 4096));
+            }
+            if (ar.getState() != AudioRecord.STATE_INITIALIZED) {
+                try { ar.release(); } catch (Throwable ignored) {}
+                ar = new AudioRecord(MediaRecorder.AudioSource.DEFAULT, sampleRate,
                         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf * 2, 4096));
             }
             if (ar.getState() != AudioRecord.STATE_INITIALIZED) return;
@@ -944,11 +950,11 @@ public final class PcRemoteHub {
                 out.write(bBuf, 0, read * 2);
 
                 long now = System.currentTimeMillis();
-                if (now - lastLevelPost >= 220L) {
+                if (now - lastLevelPost >= 110L) {
                     lastLevelPost = now;
                     long meanSq = sumSq / Math.max(1, read);
                     int rmsInt = (int) Math.sqrt((double) meanSq);
-                    int lvl = (rmsInt * 100) / 2800;
+                    int lvl = (rmsInt <= 25) ? 0 : (int) (Math.sqrt((double) rmsInt) * 3.8);
                     if (lvl > 100) lvl = 100;
                     if (lvl < 0) lvl = 0;
                     latestMicLevel = lvl;
