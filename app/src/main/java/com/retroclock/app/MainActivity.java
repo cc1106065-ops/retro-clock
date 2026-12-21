@@ -45,6 +45,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     private static final int TAB_TOUCHPAD = 1;
     private static final int TAB_SUNFLOWER = 2;
     private static final int TAB_TOOLBOX = 3;
+    private static final int TAB_MEDIA = 4;
 
     private static final long MENU_AUTO_HIDE_MS = 10000L;
     private static final long IDLE_DIM_DELAY_MS = 15000L;
@@ -62,6 +63,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     private RemoteControlView remoteView;
     private SunflowerCanvasView sunflowerView;
     private ToolboxView toolboxView;
+    private MediaRemoteView mediaView;
     private FrameLayout contentFrame;
     private RotatableRootFrameLayout rootContainer;
     private FullTouchpadView fullTouchpadView;
@@ -80,6 +82,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     private Button btnTabTouchpad;
     private Button btnTabSunflower;
     private Button btnTabToolbox;
+    private Button btnTabMedia;
     private Button btnMenuPadMode;
     private Button btnMenuSettings;
     private Button btnMenuOta;
@@ -439,6 +442,10 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         contentFrame.addView(sunflowerView);
         contentFrame.addView(toolboxView);
 
+        // 5. Media Remote Control view
+        mediaView = new MediaRemoteView(this, remoteHub);
+        contentFrame.addView(mediaView);
+
         // Collapsible 2-Row Floating Menu Panel (Tabs + 滚轮/设置/查更新) — auto-hides after 10s
         floatingMenuPanel = new LinearLayout(this);
         floatingMenuPanel.setOrientation(LinearLayout.VERTICAL);
@@ -476,6 +483,13 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             public void onClick(View v) { switchTab(TAB_TOOLBOX); setMenuExpanded(false); }
         });
         row1.addView(btnTabToolbox, tabLp());
+
+        btnTabMedia = makeTabBtn("影音");
+        btnTabMedia.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { switchTab(TAB_MEDIA); setMenuExpanded(false); }
+        });
+        row1.addView(btnTabMedia, tabLp());
 
         Button btnCloseMenu = makeTabBtn("×");
         btnCloseMenu.setBackgroundColor(0xFF334155);
@@ -774,12 +788,14 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         remoteView.setVisibility(tab == TAB_TOUCHPAD ? View.VISIBLE : View.GONE);
         sunflowerView.setVisibility(tab == TAB_SUNFLOWER ? View.VISIBLE : View.GONE);
         toolboxView.setVisibility(tab == TAB_TOOLBOX ? View.VISIBLE : View.GONE);
+        if (mediaView != null) mediaView.setVisibility(tab == TAB_MEDIA ? View.VISIBLE : View.GONE);
         if (voiceMicDot != null) voiceMicDot.setVisibility(View.GONE);
 
         btnTabClock.setBackgroundColor(tab == TAB_CLOCK ? 0xFF0284C7 : 0xFF1E293B);
         btnTabTouchpad.setBackgroundColor(tab == TAB_TOUCHPAD ? 0xFF0284C7 : 0xFF1E293B);
         btnTabSunflower.setBackgroundColor(tab == TAB_SUNFLOWER ? 0xFF0284C7 : 0xFF1E293B);
         btnTabToolbox.setBackgroundColor(tab == TAB_TOOLBOX ? 0xFF0284C7 : 0xFF1E293B);
+        if (btnTabMedia != null) btnTabMedia.setBackgroundColor(tab == TAB_MEDIA ? 0xFF0284C7 : 0xFF1E293B);
 
         if (tab == TAB_SUNFLOWER) {
             sunflowerView.startStreaming();
