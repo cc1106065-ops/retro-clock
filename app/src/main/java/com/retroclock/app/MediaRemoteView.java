@@ -56,6 +56,8 @@ public final class MediaRemoteView extends LinearLayout {
     private int seekStepSec = 10;
     private int vibeMs = 16;
     private int repeatHz = 3;
+    private int btnRepeatHz = 3;
+    private VolumeSlideBarView volumeSlideBar;
     private int batStartPct = -1;
     private long batStartMs = 0L;
 
@@ -96,6 +98,8 @@ public final class MediaRemoteView extends LinearLayout {
         if (this.vibeMs > 60) this.vibeMs = 45;
         this.repeatHz = prefs.getInt("media_repeat_hz", 3);
         if (this.repeatHz < 1 || this.repeatHz > 5) this.repeatHz = 3;
+        this.btnRepeatHz = prefs.getInt("media_btn_repeat_hz", 3);
+        if (this.btnRepeatHz < 1 || this.btnRepeatHz > 5) this.btnRepeatHz = 3;
 
         setOrientation(VERTICAL);
         setBackgroundColor(0xFF090E1A);
@@ -191,7 +195,7 @@ public final class MediaRemoteView extends LinearLayout {
             }
         });
         row1.addView(rewindBtn, cellLp(1f));
-        row1.addView(makeActionBtn("播放/暂停", 0xFF0284C7, "MEDIA_PLAY_PAUSE", "播放/暂停"), cellLp(1.12f));
+        row1.addView(makeInstantDownBtn("播放/暂停", 0xFF0284C7, "MEDIA_PLAY_PAUSE", "播放/暂停"), cellLp(1.12f));
         forwardBtn = makeDynamicBtn(">>\n快进" + seekStepSec + "秒", 0xFF1E293B, new OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -220,14 +224,10 @@ public final class MediaRemoteView extends LinearLayout {
         row2.addView(makeActionBtn("下一集", 0xFF1E293B, "MEDIA_NEXT", "下一集"), cellLp(1f));
         buttonModeContainer.addView(row2, r2Lp);
 
-        LinearLayout row3 = new LinearLayout(context);
-        row3.setOrientation(HORIZONTAL);
+        volumeSlideBar = new VolumeSlideBarView(context);
         LayoutParams r3Lp = new LayoutParams(LayoutParams.FILL_PARENT, 0, 1.3f);
-        r3Lp.setMargins(0, 0, 0, 2);
-
-        row3.addView(makeRepeatBtn("音量 -1", 0xFF92400E, "VOL_DOWN_1", "音量 -1"), cellLp(1f));
-        row3.addView(makeRepeatBtn("音量 +1", 0xFF065F46, "VOL_UP_1", "音量 +1"), cellLp(1f));
-        buttonModeContainer.addView(row3, r3Lp);
+        r3Lp.setMargins(3, 0, 3, 2);
+        buttonModeContainer.addView(volumeSlideBar, r3Lp);
 
         modeHost.addView(buttonModeContainer, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.FILL_PARENT, FrameLayout.LayoutParams.FILL_PARENT));
@@ -256,13 +256,17 @@ public final class MediaRemoteView extends LinearLayout {
     }
 
     private void openMediaSettingsDialog() {
+        final boolean isGesture = gestureMode;
+        String speedRow = isGesture
+                ? ("手势滑停连发速度 (当前: 每秒" + repeatHz + "次)")
+                : ("按键音量滑块连发速度 (当前: 每秒" + btnRepeatHz + "次)");
         String[] items = new String[] {
             "震动强度 (当前: " + vibeLabel(vibeMs) + ")",
             "快进/倒退步长 (当前: " + seekStepSec + "秒)",
-            "手势滑停连发速度 (当前: 每秒" + repeatHz + "次)"
+            speedRow
         };
         AlertDialog.Builder b = new AlertDialog.Builder(ctx);
-        b.setTitle("影音遥控设置");
+        b.setTitle(isGesture ? "手势板设置" : "按键模式设置");
         b.setItems(items, new DialogInterface.OnClickListener() {
             @Override
             public void onClick(DialogInterface dialog, int which) {
@@ -297,15 +301,22 @@ public final class MediaRemoteView extends LinearLayout {
                     sb.show();
                 } else if (which == 2) {
                     AlertDialog.Builder hb = new AlertDialog.Builder(ctx);
-                    hb.setTitle("手势滑停连发速度");
+                    hb.setTitle(isGesture ? "手势滑停连发速度" : "按键音量连发速度");
                     hb.setItems(HZ_NAMES, new DialogInterface.OnClickListener() {
                         @Override
                         public void onClick(DialogInterface d2, int idx) {
-                            repeatHz = HZ_VALS[idx];
-                            savePrefIntAsync("media_repeat_hz", repeatHz);
-                            gesturePadView.invalidate();
+                            if (isGesture) {
+                                repeatHz = HZ_VALS[idx];
+                                savePrefIntAsync("media_repeat_hz", repeatHz);
+                                gesturePadView.invalidate();
+                                showFlash("HZ_" + repeatHz, "手势连发: 每秒" + repeatHz + "次");
+                            } else {
+                                btnRepeatHz = HZ_VALS[idx];
+                                savePrefIntAsync("media_btn_repeat_hz", btnRepeatHz);
+                                if (volumeSlideBar != null) volumeSlideBar.invalidate();
+                                showFlash("BHZ_" + btnRepeatHz, "音量连发: 每秒" + btnRepeatHz + "次");
+                            }
                             vibrateNow(vibeMs);
-                            showFlash("HZ_" + repeatHz, "连发: 每秒" + repeatHz + "次");
                         }
                     });
                     hb.show();
@@ -651,6 +662,123 @@ public final class MediaRemoteView extends LinearLayout {
                 return true;
             }
             return true;
+        }
+    }
+
+    private Button makeInstantDownBtn(String label, final int bgColor, final String code, final String tip) {
+        final Button b = new Button(ctx);
+        b.setText(label);
+        b.setTextColor(0xFFF8FAFC);
+        b.setTextSize(15f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setBackgroundColor(bgColor);
+        b.setPadding(2, 4, 2, 4);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setOnTouchListener(new OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                int act = event.getAction() & MotionEvent.ACTION_MASK;
+                if (act == MotionEvent.ACTION_DOWN) {
+                    b.setBackgroundColor(0xFF0369A1);
+                    fireKey(code, tip);
+                    return true;
+                } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                    b.setBackgroundColor(bgColor);
+                    return true;
+                }
+                return true;
+            }
+        });
+        return b;
+    }
+
+    /**
+     * Unified slideable + hold-to-repeat Volume Bar for Button Mode:
+     * - Left half = 音量 -1, Right half = 音量 +1
+     * - Press & hold repeats at btnRepeatHz (1..5/sec, default 3/sec)
+     * - Slide horizontally across center without lifting finger -> switches direction immediately!
+     */
+    private final class VolumeSlideBarView extends View {
+        private final Paint leftPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint rightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int activeSide = 0; // 0=idle, -1=left(down), +1=right(up)
+
+        private final Runnable volRepeat = new Runnable() {
+            @Override
+            public void run() {
+                if (activeSide == 0) return;
+                if (activeSide < 0) fireKey("VOL_DOWN_1", "音量 -1");
+                else fireKey("VOL_UP_1", "音量 +1");
+                long interval = 1000L / Math.max(1, Math.min(5, btnRepeatHz));
+                if (interval < 180L) interval = 180L;
+                handler.postDelayed(this, interval);
+            }
+        };
+
+        VolumeSlideBarView(Context c) {
+            super(c);
+            titlePaint.setColor(0xFFF8FAFC);
+            titlePaint.setTextSize(17f);
+            titlePaint.setTypeface(Typeface.DEFAULT_BOLD);
+            titlePaint.setTextAlign(Paint.Align.CENTER);
+            subPaint.setTextSize(10.5f);
+            subPaint.setTextAlign(Paint.Align.CENTER);
+        }
+
+        private void setSide(int side) {
+            if (side == activeSide) return;
+            activeSide = side;
+            handler.removeCallbacks(volRepeat);
+            if (side != 0) {
+                if (side < 0) fireKey("VOL_DOWN_1", "音量 -1");
+                else fireKey("VOL_UP_1", "音量 +1");
+                handler.postDelayed(volRepeat, 280L);
+            }
+            invalidate();
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            int act = event.getAction() & MotionEvent.ACTION_MASK;
+            if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_MOVE) {
+                int target = (event.getX() < getWidth() * 0.5f) ? -1 : 1;
+                setSide(target);
+                return true;
+            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                setSide(0);
+                return true;
+            }
+            return true;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            int gap = 6;
+            int half = (w - gap) / 2;
+
+            leftPaint.setColor(activeSide == -1 ? 0xFFB45309 : 0xFF92400E);
+            rightPaint.setColor(activeSide == 1 ? 0xFF047857 : 0xFF065F46);
+
+            canvas.drawRect(0, 0, half, h, leftPaint);
+            canvas.drawRect(half + gap, 0, w, h, rightPaint);
+
+            float cy = h * 0.5f;
+            canvas.drawText("音量 -1", half * 0.5f, cy, titlePaint);
+            subPaint.setColor(0xFFFDE68A);
+            canvas.drawText("滑动/按住 " + btnRepeatHz + "次/秒", half * 0.5f, cy + 16f, subPaint);
+
+            float rx = half + gap + (w - half - gap) * 0.5f;
+            canvas.drawText("音量 +1", rx, cy, titlePaint);
+            subPaint.setColor(0xFFA7F3D0);
+            canvas.drawText("滑动/按住 " + btnRepeatHz + "次/秒", rx, cy + 16f, subPaint);
         }
     }
 }
