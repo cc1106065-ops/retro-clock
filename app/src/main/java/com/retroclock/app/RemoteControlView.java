@@ -57,7 +57,7 @@ public final class RemoteControlView extends LinearLayout {
     };
 
     private static final String[] CMD_LABELS = {
-            "语音开关 (Ctrl+Win)", "退格/删除 (Backspace)", "向后删除 (Delete)", "智能复/回车 (有选复制/无选回车)",
+            "语音开关 (F6)", "退格/删除 (Backspace)", "向后删除 (Delete)", "智能复/回车 (有选复制/无选回车)",
             "复制 (Ctrl+C)", "粘贴 (Ctrl+V)", "全选 (Ctrl+A)", "回车 (Enter)",
             "截窗 (截取当前窗口)", "全屏截图", "框选截图 (Win+Shift+S)",
             "撤销 (Ctrl+Z)", "重做 (Ctrl+Y)", "取消 (Esc)", "切换窗口 (Alt+Tab)",
@@ -610,7 +610,7 @@ public final class RemoteControlView extends LinearLayout {
             vibrateAction(false);
             if (liveMicOverlay != null) {
                 boolean nowDict = liveMicOverlay.toggleVoiceCtrlWin();
-                controlPad.showActionPopup(tag + ": " + (nowDict ? "开始语音(Ctrl+Win)" : "停止语音(Ctrl+Win)"));
+                controlPad.showActionPopup(tag + ": " + (nowDict ? "已按 F6 · 开始说话" : "已按 F6 · 停止说话"));
             }
             return;
         }
@@ -1825,10 +1825,10 @@ public final class RemoteControlView extends LinearLayout {
         boolean toggleVoiceCtrlWin() {
             if (voiceDictating) {
                 voiceDictating = false;
-                hub.sendSpecialKey("VOICE_RCTRL_UP");
+                hub.sendSpecialKey("VOICE_F6_STOP");
             } else {
                 voiceDictating = true;
-                hub.sendSpecialKey("VOICE_RCTRL_DOWN");
+                hub.sendSpecialKey("VOICE_F6_START");
             }
             invalidate();
             return voiceDictating;
@@ -1944,7 +1944,7 @@ public final class RemoteControlView extends LinearLayout {
                 subPaint.setColor(micStreamLive ? 0xFF60A5FA : 0xFF94A3B8);
                 float textX = 52f;
                 canvas.drawText("语音控制 · 点击说话", textX, h * 0.50f, titlePaint);
-                String sub = micStreamLive ? "Ctrl+Win · 麦常驻(已预录1秒)" : "快捷令 Ctrl+Win · 点一下开/关";
+                String sub = micStreamLive ? "F6 开关 · 麦常驻(已预录1秒)" : "快捷令 F6 · 点一下说/再点停";
                 canvas.drawText(sub, textX, h * 0.50f + 16f, subPaint);
                 return;
             }
@@ -1956,7 +1956,7 @@ public final class RemoteControlView extends LinearLayout {
 
             titlePaint.setTextAlign(Paint.Align.LEFT);
             titlePaint.setColor(0xFF34D399);
-            canvas.drawText("语音输入中 (Ctrl+Win)", 48f, iconCy + 2f, titlePaint);
+            canvas.drawText("语音输入中 (F6 · 再点停止)", 48f, iconCy + 2f, titlePaint);
             subPaint.setTextAlign(Paint.Align.LEFT);
             subPaint.setColor(0xFF6EE7B7);
             canvas.drawText("已补录前1秒 · 再点一次停止", 48f, iconCy + 16f, subPaint);
@@ -2015,17 +2015,21 @@ public final class RemoteControlView extends LinearLayout {
                     return true;
                 }
                 voiceDownMs = SystemClock.uptimeMillis();
+                // Pure F6 tap-twice toggle: 1st tap sends F6 (start), 2nd tap sends F6 (stop)
                 if (!voiceDictating) {
-                    // Instant press-down: hold Right Ctrl immediately (0ms delay for both hold-to-talk and tap-to-lock!)
                     voiceDictating = true;
                     startedOnThisDown = true;
                     vibrateMs(VIBE_MS[vibeLevel]);
-                    hub.sendSpecialKey("VOICE_RCTRL_DOWN");
-                    controlPad.showActionPopup("按住 右Ctrl · 说话中");
+                    hub.sendSpecialKey("VOICE_F6_START");
+                    controlPad.showActionPopup("已按 F6 · 开始说话");
                     invalidate();
                 } else {
-                    // Already locked ON from a previous tap: release on UP
+                    voiceDictating = false;
                     startedOnThisDown = false;
+                    vibrateMs(VIBE_MS[vibeLevel]);
+                    hub.sendSpecialKey("VOICE_F6_STOP");
+                    controlPad.showActionPopup("已按 F6 · 停止说话");
+                    invalidate();
                 }
                 return true;
             } else if (act == MotionEvent.ACTION_MOVE) {
@@ -2050,28 +2054,7 @@ public final class RemoteControlView extends LinearLayout {
                     }
                     return true;
                 }
-                if (startedOnThisDown) {
-                    long heldMs = SystemClock.uptimeMillis() - voiceDownMs;
-                    startedOnThisDown = false;
-                    if (heldMs >= 280L || act == MotionEvent.ACTION_CANCEL) {
-                        // Long-press hold-to-talk released -> release Right Ctrl immediately!
-                        voiceDictating = false;
-                        vibrateMs(VIBE_MS[vibeLevel]);
-                        hub.sendSpecialKey("VOICE_RCTRL_UP");
-                        controlPad.showActionPopup("已松开 右Ctrl");
-                    } else {
-                        // Short tap (<280ms) -> keep Right Ctrl HELD DOWN continuously until tapped again!
-                        controlPad.showActionPopup("已锁定按住 右Ctrl (再点松开)");
-                    }
-                    invalidate();
-                } else if (voiceDictating && act == MotionEvent.ACTION_UP) {
-                    // Second tap while locked ON -> release Right Ctrl!
-                    voiceDictating = false;
-                    vibrateMs(VIBE_MS[vibeLevel]);
-                    hub.sendSpecialKey("VOICE_RCTRL_UP");
-                    controlPad.showActionPopup("已松开 右Ctrl");
-                    invalidate();
-                }
+                startedOnThisDown = false;
                 return true;
             }
             return true;
