@@ -164,6 +164,9 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             if (remoteView != null) {
                 remoteView.updateBatteryStatus(pct, charging, full, temp / 10f);
             }
+            if (mediaView != null) {
+                mediaView.updateBatteryStatus(pct, charging, full);
+            }
         }
     };
 
@@ -385,11 +388,11 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
                 if (forceState) {
                     setFullTouchpadActive(toggleOrOpen);
                 } else {
-                    // 实体摇晃双向切换：全屏触摸板 ↔ 向日葵控屏界面
+                    // 实体摇晃切换：影音/远控 -> 全屏触摸板；全屏触摸板 -> 回到远控
                     if (fullTouchpadActive) {
                         setFullTouchpadActive(false);
-                        switchTab(TAB_SUNFLOWER);
-                        Toast.makeText(MainActivity.this, "已摇晃切至：向日葵控屏", Toast.LENGTH_SHORT).show();
+                        switchTab(TAB_TOUCHPAD);
+                        Toast.makeText(MainActivity.this, "已甩动回到：远控", Toast.LENGTH_SHORT).show();
                     } else {
                         setFullTouchpadActive(true);
                     }
@@ -457,11 +460,8 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         row1.setGravity(Gravity.CENTER_VERTICAL);
 
         btnTabClock = makeTabBtn("时钟");
-        btnTabClock.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) { switchTab(TAB_CLOCK); setMenuExpanded(false); }
-        });
-        row1.addView(btnTabClock, tabLp());
+        btnTabSunflower = makeTabBtn("控屏");
+        btnTabToolbox = makeTabBtn("工具");
 
         btnTabTouchpad = makeTabBtn("远控");
         btnTabTouchpad.setOnClickListener(new View.OnClickListener() {
@@ -469,20 +469,6 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             public void onClick(View v) { switchTab(TAB_TOUCHPAD); setMenuExpanded(false); }
         });
         row1.addView(btnTabTouchpad, tabLp());
-
-        btnTabSunflower = makeTabBtn("控屏");
-        btnTabSunflower.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) { switchTab(TAB_SUNFLOWER); setMenuExpanded(false); }
-        });
-        row1.addView(btnTabSunflower, tabLp());
-
-        btnTabToolbox = makeTabBtn("工具");
-        btnTabToolbox.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) { switchTab(TAB_TOOLBOX); setMenuExpanded(false); }
-        });
-        row1.addView(btnTabToolbox, tabLp());
 
         btnTabMedia = makeTabBtn("影音");
         btnTabMedia.setOnClickListener(new View.OnClickListener() {
