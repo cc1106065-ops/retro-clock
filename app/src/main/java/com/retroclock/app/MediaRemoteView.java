@@ -363,6 +363,13 @@ public final class MediaRemoteView extends LinearLayout {
         });
     }
 
+    public void updateLivePower(LiveBatteryPower.Snapshot snap) {
+        if (snap != null && batteryTimeText != null) {
+            batteryTimeText.setText(snap.mediaText);
+            batteryTimeText.setTextColor(snap.color);
+        }
+    }
+
     public void updateBatteryStatus(int pct, boolean charging, boolean full) {
         if (pct < 0) return;
         long now = SystemClock.uptimeMillis();

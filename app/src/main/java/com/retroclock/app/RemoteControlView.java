@@ -1223,6 +1223,12 @@ public final class RemoteControlView extends LinearLayout {
         return 0xFF1E293B;
     }
 
+    public void updateLivePower(LiveBatteryPower.Snapshot snap) {
+        if (snap != null && controlPad != null) {
+            controlPad.setBatteryHud(snap.line1, snap.line2, snap.color);
+        }
+    }
+
     public void updateBatteryStatus(int pct, boolean charging, boolean full, float tempC) {
         if (pct < 0) return;
         long now = SystemClock.uptimeMillis();

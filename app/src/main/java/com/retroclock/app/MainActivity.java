@@ -108,6 +108,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
 
     private void pokeActiveBrightness() {
         uiHandler.removeCallbacks(idleDimRunnable);
+        uiHandler.removeCallbacks(livePowerTickRunnable);
         if (screenDimmed) {
             screenDimmed = false;
             applyWindowBrightness(currentBrightness);
@@ -117,22 +118,42 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         }
     }
 
+    private int lastBatPct = -1;
+    private boolean lastBatCharging = false;
+    private boolean lastBatFull = false;
+    private int lastBatVoltMv = 3750;
+
+    private final Runnable livePowerTickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (lastBatPct >= 0) {
+                LiveBatteryPower.Snapshot snap = LiveBatteryPower.sample(
+                        lastBatPct, lastBatCharging, lastBatFull, lastBatVoltMv, screenDimmed);
+                if (remoteView != null) remoteView.updateLivePower(snap);
+                if (mediaView != null) mediaView.updateLivePower(snap);
+            }
+            uiHandler.postDelayed(this, 1000L);
+        }
+    };
+
     private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (intent == null) return;
             int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
             int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
-            int temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
             int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+            int volt = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 3750);
             int pct = (level >= 0 && scale > 0) ? (level * 100 / scale) : -1;
-            boolean charging = (status == BatteryManager.BATTERY_STATUS_CHARGING);
-            boolean full = (status == BatteryManager.BATTERY_STATUS_FULL);
-            if (remoteView != null) {
-                remoteView.updateBatteryStatus(pct, charging, full, temp / 10f);
-            }
-            if (mediaView != null) {
-                mediaView.updateBatteryStatus(pct, charging, full);
+            if (pct >= 0) {
+                lastBatPct = pct;
+                lastBatCharging = (status == BatteryManager.BATTERY_STATUS_CHARGING);
+                lastBatFull = (status == BatteryManager.BATTERY_STATUS_FULL);
+                lastBatVoltMv = (volt > 1000) ? volt : 3750;
+                LiveBatteryPower.Snapshot snap = LiveBatteryPower.sample(
+                        lastBatPct, lastBatCharging, lastBatFull, lastBatVoltMv, screenDimmed);
+                if (remoteView != null) remoteView.updateLivePower(snap);
+                if (mediaView != null) mediaView.updateLivePower(snap);
             }
         }
     };
@@ -543,12 +564,15 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         applyWindowBrightness(currentBrightness);
         pokeActiveBrightness();
         if (remoteView != null) remoteView.startSensors();
+        uiHandler.removeCallbacks(livePowerTickRunnable);
+        uiHandler.post(livePowerTickRunnable);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         uiHandler.removeCallbacks(idleDimRunnable);
+        uiHandler.removeCallbacks(livePowerTickRunnable);
         if (remoteView != null) remoteView.stopSensors();
         releaseKeepAwakeLock();
     }
