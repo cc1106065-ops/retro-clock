@@ -98,8 +98,14 @@ public final class RemoteControlView extends LinearLayout {
     private boolean screenInverted180 = false;
 
     // Independent Full-Screen Touchpad settings (separate from old sensor shortcuts)
-    private static final String[] SHAKE_TP_NAMES = { "较轻 (2.25G)", "标准使劲 (2.65G·推荐)", "超使劲 (3.15G·最防误触)" };
-    private static final double[] SHAKE_TP_G = { 2.25d, 2.65d, 3.15d };
+    private static final String[] SHAKE_TP_NAMES = {
+        "1档 极轻 (1.45G·轻抖即切)",
+        "2档 轻甩 (1.75G·小手机推荐)",
+        "3档 适中 (2.10G·单次甩动)",
+        "4档 较重 (2.45G·双峰防误触)",
+        "5档 大力 (2.85G·强防误触)"
+    };
+    private static final double[] SHAKE_TP_G = { 1.45d, 1.75d, 2.10d, 2.45d, 2.85d };
     private static final String[] TP_SPEED_NAMES = { "慢速 (1.3x)", "标准 (2.0x·推荐)", "快速 (2.8x)", "极快 (3.8x)" };
     private static final float[] TP_SPEED_VALS = { 1.3f, 2.0f, 2.8f, 3.8f };
     private static final String[] TP_ACT_CODES = { "MOUSE_LEFT", "MOUSE_DBL", "MOUSE_RIGHT", "ENTER", "BACKSPACE", "COPY", "PASTE", "ESC", "NONE" };
@@ -848,31 +854,34 @@ public final class RemoteControlView extends LinearLayout {
                         float magSq = ax * ax + ay * ay + az * az;
                         if (forceShakeForTabletMode || shakeTouchpadEnabled) {
                             double gThr = SHAKE_TP_G[shakeTouchpadLevel];
-                            if (gThr < 2.55d) gThr = 2.55d;
+                            boolean needTwoPeaks = (shakeTouchpadLevel >= 3);
                             float thrMs2 = (float) (gThr * 9.81d);
-                            // 严格实体摇晃防误触：需在 600ms 内连续检测到 2 次间隔 >= 100ms 的大力甩动峰值
-                            if (magSq >= (thrMs2 * thrMs2) && (now - lastShakeTouchpadMs) > 1600L) {
-                                if (now - lastShakePeakMs > 600L) {
+                            if (magSq >= (thrMs2 * thrMs2) && (now - lastShakeTouchpadMs) > 1300L) {
+                                boolean fire = false;
+                                if (!needTwoPeaks) {
+                                    fire = true;
+                                } else if (now - lastShakePeakMs > 600L) {
                                     shakePeakCount = 1;
                                     lastShakePeakMs = now;
-                                } else if (now - lastShakePeakMs >= 100L) {
+                                } else if (now - lastShakePeakMs >= 95L) {
                                     shakePeakCount++;
                                     lastShakePeakMs = now;
-                                    if (shakePeakCount >= 2) {
-                                        shakePeakCount = 0;
-                                        lastShakeTouchpadMs = now;
-                                        post(new Runnable() {
-                                            @Override
-                                            public void run() {
-                                                try {
-                                                    vibrateMs(48L);
-                                                    if (sensorBrightnessCb != null) {
-                                                        sensorBrightnessCb.onToggleFullTouchpad(false, false);
-                                                    }
-                                                } catch (Throwable ignored) {}
-                                            }
-                                        });
-                                    }
+                                    if (shakePeakCount >= 2) fire = true;
+                                }
+                                if (fire) {
+                                    shakePeakCount = 0;
+                                    lastShakeTouchpadMs = now;
+                                    post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            try {
+                                                vibrateMs(48L);
+                                                if (sensorBrightnessCb != null) {
+                                                    sensorBrightnessCb.onToggleFullTouchpad(false, false);
+                                                }
+                                            } catch (Throwable ignored) {}
+                                        }
+                                    });
                                 }
                             }
                         } else if (magSq >= (23.05f * 23.05f) && (now - lastShakeTriggerMs) > 1200) {

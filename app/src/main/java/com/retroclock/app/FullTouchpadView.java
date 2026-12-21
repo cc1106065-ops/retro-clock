@@ -374,7 +374,7 @@ public final class FullTouchpadView extends View {
             }
 
             handler.removeCallbacks(longPressRunnable);
-            handler.postDelayed(longPressRunnable, 440L);
+            handler.postDelayed(longPressRunnable, 500L);
             invalidate();
             return true;
         } else if (action == MotionEvent.ACTION_MOVE) {
@@ -409,14 +409,11 @@ public final class FullTouchpadView extends View {
                 moved = true;
                 handler.removeCallbacks(longPressRunnable);
                 handler.removeCallbacks(pendingSingleTap);
-                // 向日葵逻辑：点两下且第二下不松手立刻滑动 -> 自动按住左键拖拽/框选文字
-                if (secondTapArmed && !dragHeld) {
-                    dragHeld = true;
+                // 单点一下后第二下立刻滑动：第一下立即左键确认点击，第二下纯粹移动光标（绝不误触框选）
+                if (secondTapArmed) {
                     secondTapArmed = false;
                     lastTapTime = 0L;
-                    vibrateQuick(24L);
-                    hub.sendMouseBtn("left", "down");
-                    showPopup("左键按住 · 选字/拖拽中");
+                    executeTouchpadAction(singleTapAction, false);
                 }
             }
             if (moved) {
