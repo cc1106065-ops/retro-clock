@@ -35,8 +35,8 @@ public final class MediaRemoteView extends LinearLayout {
     private static final String[] VIBE_NAMES = { "关闭 (0ms)", "极轻 (8ms)", "轻柔 (16ms·默认)", "中等 (28ms)", "强震 (45ms)" };
     private static final int[] STEP_VALS = { 5, 10, 15 };
     private static final String[] STEP_NAMES = { "5秒", "10秒 (默认)", "15秒" };
-    private static final int[] HZ_VALS = { 2, 3, 4, 5 };
-    private static final String[] HZ_NAMES = { "每秒 2 次", "每秒 3 次 (默认)", "每秒 4 次", "每秒 5 次" };
+    private static final int[] HZ_VALS = { 1, 2, 3, 4, 5 };
+    private static final String[] HZ_NAMES = { "每秒 1 次", "每秒 2 次", "每秒 3 次 (默认)", "每秒 4 次", "每秒 5 次" };
 
     private final Context ctx;
     private final PcRemoteHub hub;
@@ -93,7 +93,7 @@ public final class MediaRemoteView extends LinearLayout {
         if (this.vibeMs < 0) this.vibeMs = 0;
         if (this.vibeMs > 60) this.vibeMs = 45;
         this.repeatHz = prefs.getInt("media_repeat_hz", 3);
-        if (this.repeatHz < 2 || this.repeatHz > 5) this.repeatHz = 3;
+        if (this.repeatHz < 1 || this.repeatHz > 5) this.repeatHz = 3;
 
         setOrientation(VERTICAL);
         setBackgroundColor(0xFF090E1A);
@@ -463,7 +463,29 @@ public final class MediaRemoteView extends LinearLayout {
 
         private float downX = 0f;
         private float downY = 0f;
+        private float anchorX = 0f;
+        private float anchorY = 0f;
         private int lockedDir = 0; // 0=none, 1=LEFT, 2=RIGHT, 3=UP, 4=DOWN
+
+        private void startDir(int dir) {
+            lockedDir = dir;
+            if (dir == 1) {
+                holdCode = "VIDEO_REWIND_" + seekStepSec;
+                holdTip = "倒退" + seekStepSec + "秒";
+            } else if (dir == 2) {
+                holdCode = "VIDEO_FORWARD_" + seekStepSec;
+                holdTip = "快进" + seekStepSec + "秒";
+            } else if (dir == 3) {
+                holdCode = "VOL_UP_1";
+                holdTip = "音量 +1";
+            } else {
+                holdCode = "VOL_DOWN_1";
+                holdTip = "音量 -1";
+            }
+            fireKey(holdCode, holdTip);
+            handler.removeCallbacks(holdRepeatTask);
+            handler.postDelayed(holdRepeatTask, 330L);
+        }
         private boolean moved = false;
         private long lastTapUpMs = 0L;
         private String holdCode = null;
@@ -481,7 +503,7 @@ public final class MediaRemoteView extends LinearLayout {
             public void run() {
                 if (holdCode != null) {
                     fireKey(holdCode, holdTip);
-                    long interval = Math.max(180L, 1000L / Math.max(2, repeatHz));
+                    long interval = Math.max(180L, 1000L / Math.max(1, repeatHz));
                     handler.postDelayed(this, interval);
                 }
             }
@@ -528,6 +550,8 @@ public final class MediaRemoteView extends LinearLayout {
             if (act == MotionEvent.ACTION_DOWN) {
                 downX = x;
                 downY = y;
+                anchorX = x;
+                anchorY = y;
                 lockedDir = 0;
                 moved = false;
                 holdCode = null;
@@ -537,31 +561,43 @@ public final class MediaRemoteView extends LinearLayout {
                 if (lockedDir == 0) {
                     float dx = x - downX;
                     float dy = y - downY;
-                    if (Math.abs(dx) > 28f || Math.abs(dy) > 28f) {
+                    if (Math.abs(dx) > 26f || Math.abs(dy) > 26f) {
                         moved = true;
                         handler.removeCallbacks(pendingSingleTap);
                         lastTapUpMs = 0L;
+                        anchorX = x;
+                        anchorY = y;
+                        int dir;
                         if (Math.abs(dx) >= Math.abs(dy)) {
-                            lockedDir = (dx < 0f) ? 1 : 2;
+                            dir = (dx < 0f) ? 1 : 2;
                         } else {
-                            lockedDir = (dy < 0f) ? 3 : 4;
+                            dir = (dy < 0f) ? 3 : 4;
                         }
-                        if (lockedDir == 1) {
-                            holdCode = "VIDEO_REWIND_" + seekStepSec;
-                            holdTip = "倒退" + seekStepSec + "秒";
-                        } else if (lockedDir == 2) {
-                            holdCode = "VIDEO_FORWARD_" + seekStepSec;
-                            holdTip = "快进" + seekStepSec + "秒";
-                        } else if (lockedDir == 3) {
-                            holdCode = "VOL_UP_1";
-                            holdTip = "音量 +1";
-                        } else {
-                            holdCode = "VOL_DOWN_1";
-                            holdTip = "音量 -1";
-                        }
-                        fireKey(holdCode, holdTip);
-                        handler.removeCallbacks(holdRepeatTask);
-                        handler.postDelayed(holdRepeatTask, 350L);
+                        startDir(dir);
+                    }
+                } else if (lockedDir == 3) {
+                    if (y < anchorY) anchorY = y;
+                    else if (y - anchorY > 24f) {
+                        anchorY = y;
+                        startDir(4);
+                    }
+                } else if (lockedDir == 4) {
+                    if (y > anchorY) anchorY = y;
+                    else if (anchorY - y > 24f) {
+                        anchorY = y;
+                        startDir(3);
+                    }
+                } else if (lockedDir == 1) {
+                    if (x < anchorX) anchorX = x;
+                    else if (x - anchorX > 24f) {
+                        anchorX = x;
+                        startDir(2);
+                    }
+                } else if (lockedDir == 2) {
+                    if (x > anchorX) anchorX = x;
+                    else if (anchorX - x > 24f) {
+                        anchorX = x;
+                        startDir(1);
                     }
                 }
                 return true;
