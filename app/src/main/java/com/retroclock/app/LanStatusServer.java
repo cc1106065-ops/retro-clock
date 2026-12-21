@@ -27,6 +27,7 @@ public final class LanStatusServer {
         void onStatusTextPushed(String text);
         void onThemeCycleRequested();
         void onMeditationToggleRequested(int minutes);
+        void onOtaDownloadProgress(long doneBytes, long totalBytes);
         void onOtaApkReceived(File apkFile);
         String getCurrentStatusSummary();
     }
@@ -154,23 +155,32 @@ public final class LanStatusServer {
                         OutputStream fos = null;
                         int total = 0;
                         try {
+                            callback.onOtaDownloadProgress(0L, (long) contentLength);
                             fos = openOtaOutputStream(outFile);
                             byte[] buf = new byte[8192];
+                            long lastNotifyMs = 0L;
                             while (total < contentLength) {
                                 int toRead = Math.min(buf.length, contentLength - total);
                                 int n = in.read(buf, 0, toRead);
                                 if (n <= 0) break;
                                 fos.write(buf, 0, n);
                                 total += n;
+                                long now = System.currentTimeMillis();
+                                if (now - lastNotifyMs >= 90L || total >= contentLength) {
+                                    lastNotifyMs = now;
+                                    callback.onOtaDownloadProgress((long) total, (long) contentLength);
+                                }
                             }
                             fos.flush();
                         } finally {
                             try { if (fos != null) fos.close(); } catch (Throwable ignored) {}
                         }
                         if (total == contentLength) {
+                            callback.onOtaDownloadProgress(-1L, -1L);
                             sendTextResponse(sock, "200 OK", "OK:" + total);
                             callback.onOtaApkReceived(outFile);
                         } else {
+                            callback.onOtaDownloadProgress(-1L, -1L);
                             sendTextResponse(sock, "500 Internal Server Error", "Incomplete upload");
                         }
                         return;

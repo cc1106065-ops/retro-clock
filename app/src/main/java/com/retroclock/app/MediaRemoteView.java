@@ -11,6 +11,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.os.Vibrator;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -128,7 +130,7 @@ public final class MediaRemoteView extends LinearLayout {
             @Override
             public void onClick(View v) {
                 gestureMode = !gestureMode;
-                prefs.edit().putBoolean("media_gesture_mode", gestureMode).commit();
+                savePrefBoolAsync("media_gesture_mode", gestureMode);
                 vibrateNow(vibeMs);
                 applyModeVisibility();
             }
@@ -271,7 +273,7 @@ public final class MediaRemoteView extends LinearLayout {
                         @Override
                         public void onClick(DialogInterface d2, int idx) {
                             vibeMs = VIBE_VALS[idx];
-                            prefs.edit().putInt("media_vibe_ms", vibeMs).commit();
+                            savePrefIntAsync("media_vibe_ms", vibeMs);
                             vibrateNow(vibeMs);
                             showFlash("VIBE_" + vibeMs, "震动: " + VIBE_NAMES[idx]);
                         }
@@ -284,7 +286,7 @@ public final class MediaRemoteView extends LinearLayout {
                         @Override
                         public void onClick(DialogInterface d2, int idx) {
                             seekStepSec = STEP_VALS[idx];
-                            prefs.edit().putInt("media_seek_step_sec", seekStepSec).commit();
+                            savePrefIntAsync("media_seek_step_sec", seekStepSec);
                             rewindBtn.setText("<<\n倒退" + seekStepSec + "秒");
                             forwardBtn.setText(">>\n快进" + seekStepSec + "秒");
                             gesturePadView.invalidate();
@@ -300,7 +302,7 @@ public final class MediaRemoteView extends LinearLayout {
                         @Override
                         public void onClick(DialogInterface d2, int idx) {
                             repeatHz = HZ_VALS[idx];
-                            prefs.edit().putInt("media_repeat_hz", repeatHz).commit();
+                            savePrefIntAsync("media_repeat_hz", repeatHz);
                             gesturePadView.invalidate();
                             vibrateNow(vibeMs);
                             showFlash("HZ_" + repeatHz, "连发: 每秒" + repeatHz + "次");
@@ -314,12 +316,40 @@ public final class MediaRemoteView extends LinearLayout {
         b.show();
     }
 
-    private void vibrateNow(int ms) {
+    private final ExecutorService bgExec = Executors.newSingleThreadExecutor();
+    private Vibrator cachedVibrator = null;
+
+    private void savePrefBoolAsync(final String key, final boolean val) {
+        bgExec.execute(new Runnable() {
+            @Override
+            public void run() {
+                try { prefs.edit().putBoolean(key, val).commit(); } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private void savePrefIntAsync(final String key, final int val) {
+        bgExec.execute(new Runnable() {
+            @Override
+            public void run() {
+                try { prefs.edit().putInt(key, val).commit(); } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private void vibrateNow(final int ms) {
         if (ms <= 0) return;
-        try {
-            Vibrator v = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
-            if (v != null) v.vibrate((long) ms);
-        } catch (Throwable ignored) {}
+        bgExec.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (cachedVibrator == null) {
+                        cachedVibrator = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+                    }
+                    if (cachedVibrator != null) cachedVibrator.vibrate((long) ms);
+                } catch (Throwable ignored) {}
+            }
+        });
     }
 
     public void updateBatteryStatus(int pct, boolean charging, boolean full) {

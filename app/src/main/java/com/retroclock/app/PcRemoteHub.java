@@ -308,22 +308,15 @@ public final class PcRemoteHub {
             public void run() { runMouseFlushLoop(); }
         }, "RetroRemote-Mouse");
         moveThread.setDaemon(true);
-        try { moveThread.setPriority(Thread.MAX_PRIORITY - 1); } catch (Throwable ignored) {}
+        try { moveThread.setPriority(Thread.NORM_PRIORITY); } catch (Throwable ignored) {}
         moveThread.start();
-
-        Thread streamThread = new Thread(new Runnable() {
-            @Override
-            public void run() { runStreamServer(); }
-        }, "RetroRemote-Stream");
-        streamThread.setDaemon(true);
-        streamThread.start();
 
         Thread sendThread = new Thread(new Runnable() {
             @Override
             public void run() { runSendLoop(); }
         }, "RetroRemote-Send");
         sendThread.setDaemon(true);
-        try { sendThread.setPriority(Thread.MAX_PRIORITY - 1); } catch (Throwable ignored) {}
+        try { sendThread.setPriority(Thread.NORM_PRIORITY); } catch (Throwable ignored) {}
         sendThread.start();
 
         Thread micThread = new Thread(new Runnable() {
@@ -694,7 +687,7 @@ public final class PcRemoteHub {
 
     private void runMouseFlushLoop() {
         long lastFlushNs = 0L;
-        final long frameNs = 16666667L; // 精确 60Hz (16.67ms/帧)
+        final long frameNs = 20000000L; // 50Hz (20ms/帧) 给单核老机主线程留足喘息空间
         while (running.get()) {
             synchronized (moveLock) {
                 while (running.get() && !hasPendingAbs && pendingRelDx == 0 && pendingRelDy == 0) {

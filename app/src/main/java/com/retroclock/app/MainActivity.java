@@ -41,28 +41,20 @@ import java.io.File;
  * - Dual Keep-Awake Lock: FLAG_KEEP_SCREEN_ON + PowerManager.SCREEN_BRIGHT_WAKE_LOCK so Android 2.3.5 NEVER sleeps/locks
  */
 public final class MainActivity extends Activity implements PcRemoteHub.StatusListener {
-    private static final int TAB_CLOCK = 0;
     private static final int TAB_TOUCHPAD = 1;
-    private static final int TAB_SUNFLOWER = 2;
-    private static final int TAB_TOOLBOX = 3;
     private static final int TAB_MEDIA = 4;
 
     private static final long MENU_AUTO_HIDE_MS = 10000L;
     private static final long IDLE_DIM_DELAY_MS = 15000L;
     private static final float ACTIVE_BRIGHTNESS = 1.0f;
     private static final float IDLE_DIM_BRIGHTNESS = 0.06f;
-    private static final int[] MEDITATION_PRESETS = { 5, 10, 15, 25, 45 };
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private PcRemoteHub remoteHub;
     private LanStatusServer lanServer;
     private PowerManager.WakeLock screenWakeLock;
 
-    private FlipClockView clockView;
-    private LinearLayout clockContainer;
     private RemoteControlView remoteView;
-    private SunflowerCanvasView sunflowerView;
-    private ToolboxView toolboxView;
     private MediaRemoteView mediaView;
     private FrameLayout contentFrame;
     private RotatableRootFrameLayout rootContainer;
@@ -75,23 +67,17 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     private FloatingMenuDotView floatingDot;
     private TrafficLightDotView trafficLightDot;
     private VoiceMicDotView voiceMicDot;
+    private FloatingOtaBarView floatingOtaBar;
     private FrameLayout.LayoutParams dotLp;
     private boolean menuExpanded = false;
 
-    private Button btnTabClock;
     private Button btnTabTouchpad;
-    private Button btnTabSunflower;
-    private Button btnTabToolbox;
     private Button btnTabMedia;
     private Button btnMenuPadMode;
     private Button btnMenuSettings;
     private Button btnMenuOta;
-    private Button btnMeditate;
 
-    private int activeTab = TAB_CLOCK;
-    private int meditationPresetIdx = 1; // 10 min default
-    private long meditationEndMs = 0L;
-    private boolean landscapeMode = false;
+    private int activeTab = TAB_TOUCHPAD;
     private float currentBrightness = ACTIVE_BRIGHTNESS;
     private boolean screenDimmed = false;
 
@@ -131,24 +117,6 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         }
     }
 
-    private final Runnable tickRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (meditationEndMs > 0L && System.currentTimeMillis() >= meditationEndMs) {
-                meditationEndMs = 0L;
-                clockView.setMeditationEndMs(0L);
-                updateMeditateBtnLabel();
-                playGentleBell();
-            }
-            if (activeTab == TAB_CLOCK) {
-                clockView.invalidate();
-            }
-            if (activeTab == TAB_CLOCK || meditationEndMs > 0L) {
-                uiHandler.postDelayed(this, 1000L);
-            }
-        }
-    };
-
     private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -160,7 +128,6 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             int pct = (level >= 0 && scale > 0) ? (level * 100 / scale) : -1;
             boolean charging = (status == BatteryManager.BATTERY_STATUS_CHARGING);
             boolean full = (status == BatteryManager.BATTERY_STATUS_FULL);
-            clockView.setBatteryInfo(pct, temp / 10f);
             if (remoteView != null) {
                 remoteView.updateBatteryStatus(pct, charging, full, temp / 10f);
             }
@@ -210,31 +177,22 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
 
         lanServer = new LanStatusServer(this, new LanStatusServer.Callback() {
             @Override
-            public void onStatusTextPushed(final String text) {
-                uiHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        clockView.setBannerText(text);
-                    }
-                });
-            }
+            public void onStatusTextPushed(final String text) {}
 
             @Override
-            public void onThemeCycleRequested() {
-                uiHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        clockView.cycleTheme();
-                    }
-                });
-            }
+            public void onThemeCycleRequested() {}
 
             @Override
-            public void onMeditationToggleRequested(final int minutes) {
+            public void onMeditationToggleRequested(final int minutes) {}
+
+            @Override
+            public void onOtaDownloadProgress(final long doneBytes, final long totalBytes) {
                 uiHandler.post(new Runnable() {
                     @Override
                     public void run() {
-                        toggleMeditation(minutes > 0 ? minutes : 10);
+                        if (floatingOtaBar != null) {
+                            floatingOtaBar.updateProgress(doneBytes, totalBytes);
+                        }
                     }
                 });
             }
@@ -244,6 +202,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
                 uiHandler.post(new Runnable() {
                     @Override
                     public void run() {
+                        if (floatingOtaBar != null) floatingOtaBar.updateProgress(-1L, -1L);
                         Toast.makeText(MainActivity.this, "已收到新版本安装包，正在打开安装...", Toast.LENGTH_LONG).show();
                         try {
                             Intent intent = new Intent(Intent.ACTION_VIEW);
@@ -260,7 +219,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             @Override
             public String getCurrentStatusSummary() {
                 String pc = remoteHub.isConnected() ? ("电脑已连: " + remoteHub.getConnectedPcIp()) : "电脑未连接";
-                return "本机 IP: " + PcRemoteHub.getLocalIpAddress() + " | 主题: " + clockView.getThemeName() + " | " + pc;
+                return "本机 IP: " + PcRemoteHub.getLocalIpAddress() + " | " + pc;
             }
         });
         lanServer.start();
@@ -273,76 +232,6 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         contentFrame = new FrameLayout(this);
         root.addView(contentFrame, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-
-        // 1. Flip Clock container
-        clockContainer = new LinearLayout(this);
-        clockContainer.setOrientation(LinearLayout.VERTICAL);
-
-        clockView = new FlipClockView(this);
-        clockView.setIpHint("副屏 http://" + PcRemoteHub.getLocalIpAddress() + ":" + LanStatusServer.HTTP_PORT);
-        clockView.setBrightnessCallback(new FlipClockView.BrightnessCallback() {
-            @Override
-            public void onAdjustBrightness(float delta) {
-                currentBrightness += delta;
-                if (currentBrightness < 0.05f) currentBrightness = 0.05f;
-                if (currentBrightness > 1.0f) currentBrightness = 1.0f;
-                WindowManager.LayoutParams lp = getWindow().getAttributes();
-                lp.screenBrightness = currentBrightness;
-                getWindow().setAttributes(lp);
-            }
-        });
-        clockContainer.addView(clockView, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        LinearLayout clockBar = new LinearLayout(this);
-        clockBar.setOrientation(LinearLayout.HORIZONTAL);
-        clockBar.setBackgroundColor(0xFF0F172A);
-        clockBar.setPadding(4, 3, 4, 3);
-
-        btnMeditate = makeClockBtn("10分冥想");
-        btnMeditate.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (meditationEndMs > System.currentTimeMillis()) {
-                    meditationEndMs = 0L;
-                    clockView.setMeditationEndMs(0L);
-                    updateMeditateBtnLabel();
-                } else {
-                    toggleMeditation(MEDITATION_PRESETS[meditationPresetIdx]);
-                }
-            }
-        });
-        btnMeditate.setOnLongClickListener(new View.OnLongClickListener() {
-            @Override
-            public boolean onLongClick(View v) {
-                meditationPresetIdx = (meditationPresetIdx + 1) % MEDITATION_PRESETS.length;
-                updateMeditateBtnLabel();
-                Toast.makeText(MainActivity.this, "已切换为 " + MEDITATION_PRESETS[meditationPresetIdx] + " 分钟冥想", Toast.LENGTH_SHORT).show();
-                return true;
-            }
-        });
-        clockBar.addView(btnMeditate, tabLp());
-
-        Button btnTheme = makeClockBtn("换主题");
-        btnTheme.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                clockView.cycleTheme();
-            }
-        });
-        clockBar.addView(btnTheme, tabLp());
-
-        Button btnRot = makeClockBtn("横/竖屏");
-        btnRot.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                toggleOrientation();
-            }
-        });
-        clockBar.addView(btnRot, tabLp());
-
-        clockContainer.addView(clockBar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         // 2. Clean full-height Remote Control view
         remoteView = new RemoteControlView(this, remoteHub);
@@ -422,31 +311,7 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             }
         });
 
-        // 3. Sunflower Screen Control view
-        sunflowerView = new SunflowerCanvasView(this, remoteHub, new SunflowerCanvasView.OrientationCallback() {
-            @Override
-            public void onToggleOrientation() {
-                toggleOrientation();
-            }
-        });
-
-        // 4. Toolbox view
-        toolboxView = new ToolboxView(this, remoteHub);
-        remoteHub.setToolboxListener(new PcRemoteHub.ToolboxListener() {
-            @Override
-            public void onPcStats(int cpuPct, int ramPct) {
-                toolboxView.updatePcStats(cpuPct, ramPct);
-            }
-            @Override
-            public void onClipPushed(String text) {
-                toolboxView.addClipboardEntry(text);
-            }
-        });
-
-        contentFrame.addView(clockContainer);
         contentFrame.addView(remoteView);
-        contentFrame.addView(sunflowerView);
-        contentFrame.addView(toolboxView);
 
         // 5. Media Remote Control view
         mediaView = new MediaRemoteView(this, remoteHub);
@@ -461,10 +326,6 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         row1.setGravity(Gravity.CENTER_VERTICAL);
-
-        btnTabClock = makeTabBtn("时钟");
-        btnTabSunflower = makeTabBtn("控屏");
-        btnTabToolbox = makeTabBtn("工具");
 
         btnTabTouchpad = makeTabBtn("远控");
         btnTabTouchpad.setOnClickListener(new View.OnClickListener() {
@@ -649,13 +510,22 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
         root.addView(tabletCursorView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        // Floating non-touch-blocking OTA download progress overlay (touches pass straight through!)
+        floatingOtaBar = new FloatingOtaBarView(this);
+        floatingOtaBar.setVisibility(View.GONE);
+        FrameLayout.LayoutParams otaBarLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, 48, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        otaBarLp.leftMargin = 10;
+        otaBarLp.rightMargin = 10;
+        otaBarLp.bottomMargin = 12;
+        root.addView(floatingOtaBar, otaBarLp);
+
         setContentView(root);
         switchTab(TAB_TOUCHPAD);
         onRemoteStatusChanged();
         setMenuExpanded(false);
 
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        uiHandler.post(tickRunnable);
     }
 
     @Override
@@ -769,59 +639,15 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     }
 
     private void switchTab(int tab) {
-        if (activeTab == TAB_SUNFLOWER && tab != TAB_SUNFLOWER) {
-            sunflowerView.stopStreaming();
-        }
-        activeTab = tab;
-        clockContainer.setVisibility(tab == TAB_CLOCK ? View.VISIBLE : View.GONE);
-        remoteView.setVisibility(tab == TAB_TOUCHPAD ? View.VISIBLE : View.GONE);
-        sunflowerView.setVisibility(tab == TAB_SUNFLOWER ? View.VISIBLE : View.GONE);
-        toolboxView.setVisibility(tab == TAB_TOOLBOX ? View.VISIBLE : View.GONE);
-        if (mediaView != null) mediaView.setVisibility(tab == TAB_MEDIA ? View.VISIBLE : View.GONE);
+        activeTab = (tab == TAB_MEDIA) ? TAB_MEDIA : TAB_TOUCHPAD;
+        if (remoteView != null) remoteView.setVisibility(activeTab == TAB_TOUCHPAD ? View.VISIBLE : View.GONE);
+        if (mediaView != null) mediaView.setVisibility(activeTab == TAB_MEDIA ? View.VISIBLE : View.GONE);
         if (voiceMicDot != null) voiceMicDot.setVisibility(View.GONE);
 
-        btnTabClock.setBackgroundColor(tab == TAB_CLOCK ? 0xFF0284C7 : 0xFF1E293B);
-        btnTabTouchpad.setBackgroundColor(tab == TAB_TOUCHPAD ? 0xFF0284C7 : 0xFF1E293B);
-        btnTabSunflower.setBackgroundColor(tab == TAB_SUNFLOWER ? 0xFF0284C7 : 0xFF1E293B);
-        btnTabToolbox.setBackgroundColor(tab == TAB_TOOLBOX ? 0xFF0284C7 : 0xFF1E293B);
-        if (btnTabMedia != null) btnTabMedia.setBackgroundColor(tab == TAB_MEDIA ? 0xFF0284C7 : 0xFF1E293B);
+        if (btnTabTouchpad != null) btnTabTouchpad.setBackgroundColor(activeTab == TAB_TOUCHPAD ? 0xFF0284C7 : 0xFF1E293B);
+        if (btnTabMedia != null) btnTabMedia.setBackgroundColor(activeTab == TAB_MEDIA ? 0xFF0284C7 : 0xFF1E293B);
 
-        if (tab == TAB_SUNFLOWER) {
-            sunflowerView.startStreaming();
-        }
-        uiHandler.removeCallbacks(tickRunnable);
-        if (tab == TAB_CLOCK || meditationEndMs > 0L) {
-            uiHandler.post(tickRunnable);
-        }
         pokeActiveBrightness();
-    }
-
-    private void toggleOrientation() {
-        landscapeMode = !landscapeMode;
-        setRequestedOrientation(landscapeMode
-                ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-    }
-
-    private void toggleMeditation(int minutes) {
-        meditationEndMs = System.currentTimeMillis() + minutes * 60000L;
-        clockView.setMeditationEndMs(meditationEndMs);
-        updateMeditateBtnLabel();
-    }
-
-    private void updateMeditateBtnLabel() {
-        if (meditationEndMs > System.currentTimeMillis()) {
-            btnMeditate.setText("停止冥想");
-        } else {
-            btnMeditate.setText(MEDITATION_PRESETS[meditationPresetIdx] + "分冥想");
-        }
-    }
-
-    private void playGentleBell() {
-        try {
-            ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_MUSIC, 70);
-            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 350);
-        } catch (Throwable ignored) {}
     }
 
     @Override
@@ -868,12 +694,10 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
     protected void onDestroy() {
         super.onDestroy();
         releaseKeepAwakeLock();
-        uiHandler.removeCallbacks(tickRunnable);
         uiHandler.removeCallbacks(autoHideMenuRunnable);
         uiHandler.removeCallbacks(idleDimRunnable);
         if (tabletCursorView != null) { try { tabletCursorView.stopSession(); } catch (Throwable ignored) {} }
         try { unregisterReceiver(batteryReceiver); } catch (Throwable ignored) {}
-        if (sunflowerView != null) sunflowerView.stopStreaming();
         if (remoteHub != null) remoteHub.stop();
         if (lanServer != null) lanServer.stop();
     }
@@ -1105,6 +929,90 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
             } catch (Throwable ignored) {
                 return false;
             }
+        }
+    }
+
+    /**
+     * Pure-display floating OTA download progress overlay (Android 2.3.5 compatible).
+     * Never intercepts touch events (onTouchEvent returns false) so underlying controls stay responsive.
+     */
+    private final class FloatingOtaBarView extends View {
+        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint pctPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private long doneBytes = 0L;
+        private long totalBytes = 0L;
+
+        FloatingOtaBarView(Context ctx) {
+            super(ctx);
+            setClickable(false);
+            setFocusable(false);
+            setFocusableInTouchMode(false);
+            bgPaint.setColor(0xCC0F172A);
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(1.5f);
+            borderPaint.setColor(0x8838BDF8);
+            trackPaint.setColor(0x33FFFFFF);
+            fillPaint.setColor(0xFF38BDF8);
+            textPaint.setColor(0xFFE0F2FE);
+            textPaint.setTextSize(12f);
+            textPaint.setFakeBoldText(true);
+            pctPaint.setColor(0xFF38BDF8);
+            pctPaint.setTextSize(12f);
+            pctPaint.setFakeBoldText(true);
+            pctPaint.setTextAlign(Paint.Align.RIGHT);
+        }
+
+        void updateProgress(long done, long total) {
+            if (done < 0L) {
+                setVisibility(View.GONE);
+                return;
+            }
+            this.doneBytes = done;
+            this.totalBytes = total;
+            if (getVisibility() != View.VISIBLE) {
+                setVisibility(View.VISIBLE);
+            }
+            invalidate();
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            return false; // Completely pass-through to underlying window
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            canvas.drawRect(0, 0, w, h, bgPaint);
+            canvas.drawRect(1, 1, w - 1, h - 1, borderPaint);
+
+            float doneMb = doneBytes / (1024f * 1024f);
+            int pct = (totalBytes > 0L) ? (int) Math.min(100L, Math.max(0L, (doneBytes * 100L) / totalBytes)) : 0;
+            String rightTxt;
+            if (totalBytes > 0L) {
+                float totalMb = totalBytes / (1024f * 1024f);
+                rightTxt = String.format(java.util.Locale.US, "%.2f / %.2f MB (%d%%)", doneMb, totalMb, pct);
+            } else {
+                rightTxt = String.format(java.util.Locale.US, "%.2f MB", doneMb);
+            }
+
+            canvas.drawText("正在下载新版...", 10, 18, textPaint);
+            canvas.drawText(rightTxt, w - 10, 18, pctPaint);
+
+            float barLeft = 10f;
+            float barRight = w - 10f;
+            float barTop = 28f;
+            float barBottom = 38f;
+            canvas.drawRect(barLeft, barTop, barRight, barBottom, trackPaint);
+            float frac = (totalBytes > 0L) ? (pct / 100f) : 0.15f;
+            float fillRight = barLeft + (barRight - barLeft) * frac;
+            canvas.drawRect(barLeft, barTop, fillRight, barBottom, fillPaint);
         }
     }
 }
