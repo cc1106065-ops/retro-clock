@@ -379,8 +379,18 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
                     setTabletModeActive(false);
                     return;
                 }
-                boolean next = forceState ? toggleOrOpen : !fullTouchpadActive;
-                setFullTouchpadActive(next);
+                if (forceState) {
+                    setFullTouchpadActive(toggleOrOpen);
+                } else {
+                    // 实体摇晃双向切换：全屏触摸板 ↔ 向日葵控屏界面
+                    if (fullTouchpadActive) {
+                        setFullTouchpadActive(false);
+                        switchTab(TAB_SUNFLOWER);
+                        Toast.makeText(MainActivity.this, "已摇晃切至：向日葵控屏", Toast.LENGTH_SHORT).show();
+                    } else {
+                        setFullTouchpadActive(true);
+                    }
+                }
             }
 
             @Override

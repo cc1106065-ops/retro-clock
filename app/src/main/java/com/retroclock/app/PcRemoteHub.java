@@ -308,6 +308,7 @@ public final class PcRemoteHub {
             public void run() { runMouseFlushLoop(); }
         }, "RetroRemote-Mouse");
         moveThread.setDaemon(true);
+        try { moveThread.setPriority(Thread.MAX_PRIORITY - 1); } catch (Throwable ignored) {}
         moveThread.start();
 
         Thread streamThread = new Thread(new Runnable() {
@@ -322,6 +323,7 @@ public final class PcRemoteHub {
             public void run() { runSendLoop(); }
         }, "RetroRemote-Send");
         sendThread.setDaemon(true);
+        try { sendThread.setPriority(Thread.MAX_PRIORITY - 1); } catch (Throwable ignored) {}
         sendThread.start();
 
         Thread micThread = new Thread(new Runnable() {
@@ -418,6 +420,7 @@ public final class PcRemoteHub {
     private void handleNewControlClient(final Socket sock) {
         try {
             sock.setTcpNoDelay(true);
+            try { sock.setTrafficClass(0x10); } catch (Throwable ignored) {}
             sock.setSoTimeout(15000);
             String ip = sock.getInetAddress() != null ? sock.getInetAddress().getHostAddress() : "PC";
             BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(sock.getOutputStream(), "UTF-8"));
@@ -690,6 +693,8 @@ public final class PcRemoteHub {
     }
 
     private void runMouseFlushLoop() {
+        long lastFlushNs = 0L;
+        final long frameNs = 16666667L; // 精确 60Hz (16.67ms/帧)
         while (running.get()) {
             synchronized (moveLock) {
                 while (running.get() && !hasPendingAbs && pendingRelDx == 0 && pendingRelDy == 0) {
@@ -697,7 +702,19 @@ public final class PcRemoteHub {
                 }
             }
             if (!running.get()) break;
-            try { Thread.sleep(16L); } catch (Throwable ignored) {}
+            long nowNs = System.nanoTime();
+            long elapsedNs = nowNs - lastFlushNs;
+            if (lastFlushNs != 0L && elapsedNs >= 0L && elapsedNs < frameNs) {
+                long remNs = frameNs - elapsedNs;
+                long sleepMs = remNs / 1000000L;
+                int sleepExtraNs = (int) (remNs % 1000000L);
+                try {
+                    if (sleepMs > 0L || sleepExtraNs > 0) {
+                        Thread.sleep(sleepMs, sleepExtraNs);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            lastFlushNs = System.nanoTime();
             flushPendingMouseMove();
         }
     }
@@ -1026,6 +1043,7 @@ public final class PcRemoteHub {
             public void run() {
                 try {
                     sock.setTcpNoDelay(true);
+            try { sock.setTrafficClass(0x10); } catch (Throwable ignored) {}
                     sock.setReceiveBufferSize(131072);
                     sock.setSoTimeout(8000);
                     DataInputStream dis = new DataInputStream(sock.getInputStream());

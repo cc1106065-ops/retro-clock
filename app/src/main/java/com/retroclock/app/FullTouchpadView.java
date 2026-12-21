@@ -58,7 +58,7 @@ public final class FullTouchpadView extends View {
 
     // Independent settings (injected from RemoteControlView)
     private String singleTapAction = "MOUSE_LEFT";
-    private String doubleTapAction = "MOUSE_DBL";
+    private String doubleTapAction = "MOUSE_RIGHT";
     private String longPressAction = "MOUSE_RIGHT";
     private float pointerSpeed = 2.0f;
     private String speedHintText = "滑动移动电脑指针 · 速度 2.0x";
@@ -79,6 +79,12 @@ public final class FullTouchpadView extends View {
     private boolean hitBackBtn = false;
     private boolean hitSettingsBtn = false;
     private long lastTapTime = 0L;
+    private boolean secondTapArmed = false;
+    private boolean dragHeld = false;
+    private boolean twoFingerMode = false;
+    private boolean twoFingerMoved = false;
+    private float lastTwoY = 0f;
+    private float scrollAccum = 0f;
 
     private String popupText = "";
     private final Runnable hidePopupRunnable = new Runnable() {
@@ -99,11 +105,15 @@ public final class FullTouchpadView extends View {
     private final Runnable longPressRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!moved && fingerDown) {
+            if (!moved && fingerDown && !twoFingerMode && !dragHeld) {
                 longTriggered = true;
+                dragHeld = true;
                 lastTapTime = 0L;
+                secondTapArmed = false;
                 handler.removeCallbacks(pendingSingleTap);
-                executeTouchpadAction(longPressAction, true);
+                vibrateQuick(32L);
+                hub.sendMouseBtn("left", "down");
+                showPopup("左键按住 · 滑动选字/拖拽");
             }
         }
     };
@@ -172,7 +182,7 @@ public final class FullTouchpadView extends View {
 
     public void applyConfig(String singleAct, String doubleAct, String longAct, float speed, boolean shakeOn) {
         this.singleTapAction = (singleAct != null && singleAct.length() > 0) ? singleAct : "MOUSE_LEFT";
-        this.doubleTapAction = (doubleAct != null && doubleAct.length() > 0) ? doubleAct : "MOUSE_DBL";
+        this.doubleTapAction = (doubleAct != null && doubleAct.length() > 0) ? doubleAct : "MOUSE_RIGHT";
         this.longPressAction = (longAct != null && longAct.length() > 0) ? longAct : "MOUSE_RIGHT";
         this.pointerSpeed = speed > 0.4f ? speed : 2.0f;
         int sp10 = Math.round(this.pointerSpeed * 10f);
@@ -292,7 +302,7 @@ public final class FullTouchpadView extends View {
             canvas.drawText(speedHintText, cx, cy + 44f, titlePaint);
             if (shakeEnabled) {
                 titlePaint.setColor(0x6694A3B8);
-                canvas.drawText("使劲甩动或点右上「返回」切回按键", cx, cy + 64f, titlePaint);
+                canvas.drawText("点两下第二下滑动=选字 · 摇晃切向日葵", cx, cy + 64f, titlePaint);
             }
 
             // Live cursor arrow following finger while touching
@@ -320,10 +330,23 @@ public final class FullTouchpadView extends View {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         int action = event.getAction() & MotionEvent.ACTION_MASK;
+        int ptrCount = event.getPointerCount();
         float x = event.getX();
         float y = event.getY();
 
-        if (action == MotionEvent.ACTION_DOWN) {
+        if (action == MotionEvent.ACTION_POINTER_DOWN && ptrCount >= 2) {
+            twoFingerMode = true;
+            twoFingerMoved = false;
+            lastTwoY = (event.getY(0) + event.getY(1)) * 0.5f;
+            scrollAccum = 0f;
+            handler.removeCallbacks(longPressRunnable);
+            handler.removeCallbacks(pendingSingleTap);
+            if (dragHeld) {
+                dragHeld = false;
+                hub.sendMouseBtn("left", "up");
+            }
+            return true;
+        } else if (action == MotionEvent.ACTION_DOWN) {
             hitBackBtn = backBtnRect.contains(x, y);
             hitSettingsBtn = !hitBackBtn && settingsBtnRect.contains(x, y);
             if (hitBackBtn || hitSettingsBtn) {
@@ -339,12 +362,42 @@ public final class FullTouchpadView extends View {
             cursorVisualY = y;
             moved = false;
             longTriggered = false;
+            twoFingerMode = false;
+            twoFingerMoved = false;
+
+            long now = SystemClock.uptimeMillis();
+            if (now - lastTapTime <= 270L) {
+                handler.removeCallbacks(pendingSingleTap);
+                secondTapArmed = true;
+            } else {
+                secondTapArmed = false;
+            }
+
             handler.removeCallbacks(longPressRunnable);
-            handler.postDelayed(longPressRunnable, 460L);
+            handler.postDelayed(longPressRunnable, 440L);
             invalidate();
             return true;
         } else if (action == MotionEvent.ACTION_MOVE) {
             if (hitBackBtn || hitSettingsBtn) return true;
+            if (ptrCount >= 2 || twoFingerMode) {
+                if (ptrCount >= 2) {
+                    twoFingerMode = true;
+                    float midY = (event.getY(0) + event.getY(1)) * 0.5f;
+                    float dy2 = midY - lastTwoY;
+                    lastTwoY = midY;
+                    if (Math.abs(dy2) > 2f) {
+                        twoFingerMoved = true;
+                        scrollAccum += dy2;
+                        int steps = (int) (scrollAccum / 14f);
+                        if (steps != 0) {
+                            scrollAccum -= steps * 14f;
+                            hub.sendScroll(steps * 40, false);
+                        }
+                    }
+                }
+                return true;
+            }
+
             float dx = x - lastX;
             float dy = y - lastY;
             lastX = x;
@@ -352,10 +405,19 @@ public final class FullTouchpadView extends View {
             cursorVisualX = x;
             cursorVisualY = y;
 
-            if (!moved && (Math.abs(x - downX) > 10f || Math.abs(y - downY) > 10f)) {
+            if (!moved && (Math.abs(x - downX) > 9f || Math.abs(y - downY) > 9f)) {
                 moved = true;
                 handler.removeCallbacks(longPressRunnable);
                 handler.removeCallbacks(pendingSingleTap);
+                // 向日葵逻辑：点两下且第二下不松手立刻滑动 -> 自动按住左键拖拽/框选文字
+                if (secondTapArmed && !dragHeld) {
+                    dragHeld = true;
+                    secondTapArmed = false;
+                    lastTapTime = 0L;
+                    vibrateQuick(24L);
+                    hub.sendMouseBtn("left", "down");
+                    showPopup("左键按住 · 选字/拖拽中");
+                }
             }
             if (moved) {
                 float dist = (float) Math.sqrt(dx * dx + dy * dy);
@@ -367,7 +429,7 @@ public final class FullTouchpadView extends View {
                 }
             }
             long nowMs = SystemClock.uptimeMillis();
-            if (nowMs - lastMoveDrawMs >= 45L) {
+            if (nowMs - lastMoveDrawMs >= 16L) {
                 lastMoveDrawMs = nowMs;
                 invalidate();
             }
@@ -395,18 +457,33 @@ public final class FullTouchpadView extends View {
             }
             fingerDown = false;
             handler.removeCallbacks(longPressRunnable);
-            if (action == MotionEvent.ACTION_UP && !moved && !longTriggered) {
-                long now = SystemClock.uptimeMillis();
-                if (now - lastTapTime < 310L) {
+            if (dragHeld) {
+                dragHeld = false;
+                hub.sendMouseBtn("left", "up");
+                if (longTriggered && !moved && action == MotionEvent.ACTION_UP) {
+                    executeTouchpadAction(longPressAction, true);
+                } else {
+                    vibrateQuick(14L);
+                    showPopup("已松开左键");
+                }
+            } else if (twoFingerMode) {
+                if (!twoFingerMoved && action == MotionEvent.ACTION_UP) {
+                    executeTouchpadAction("MOUSE_RIGHT", false);
+                }
+            } else if (action == MotionEvent.ACTION_UP && !moved && !longTriggered) {
+                if (secondTapArmed) {
+                    secondTapArmed = false;
                     lastTapTime = 0L;
                     handler.removeCallbacks(pendingSingleTap);
                     executeTouchpadAction(doubleTapAction, false);
                 } else {
-                    lastTapTime = now;
+                    lastTapTime = SystemClock.uptimeMillis();
                     handler.removeCallbacks(pendingSingleTap);
-                    handler.postDelayed(pendingSingleTap, 280L);
+                    handler.postDelayed(pendingSingleTap, 220L);
                 }
             }
+            secondTapArmed = false;
+            twoFingerMode = false;
             invalidate();
             return true;
         }

@@ -115,9 +115,11 @@ public final class RemoteControlView extends LinearLayout {
     private int shakeTouchpadLevel = 1;
     private int tpSpeedLevel = 1;
     private String tpSingleCode = "MOUSE_LEFT";
-    private String tpDoubleCode = "MOUSE_DBL";
+    private String tpDoubleCode = "MOUSE_RIGHT";
     private String tpLongCode = "MOUSE_RIGHT";
     private long lastShakeTouchpadMs = 0L;
+    private long lastShakePeakMs = 0L;
+    private int shakePeakCount = 0;
 
     // Sensor shortcut & night auto-dim/motion-wake state
     public interface SensorBrightnessCallback {
@@ -234,7 +236,7 @@ public final class RemoteControlView extends LinearLayout {
         tpSpeedLevel = prefs.getInt("tp_speed_level", 1);
         if (tpSpeedLevel < 0 || tpSpeedLevel >= TP_SPEED_VALS.length) tpSpeedLevel = 1;
         tpSingleCode = prefs.getString("tp_single_code", "MOUSE_LEFT");
-        tpDoubleCode = prefs.getString("tp_double_code", "MOUSE_DBL");
+        tpDoubleCode = prefs.getString("tp_double_code_v2", "MOUSE_RIGHT");
         tpLongCode = prefs.getString("tp_long_code", "MOUSE_RIGHT");
         sensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
         if (sensorManager != null) {
@@ -845,20 +847,33 @@ public final class RemoteControlView extends LinearLayout {
                     if (forceShakeForTabletMode || shakeTouchpadEnabled || !"OFF".equals(sensorShakeAction)) {
                         float magSq = ax * ax + ay * ay + az * az;
                         if (forceShakeForTabletMode || shakeTouchpadEnabled) {
-                            float thrMs2 = (float) (SHAKE_TP_G[shakeTouchpadLevel] * 9.81d);
-                            if (magSq >= (thrMs2 * thrMs2) && (now - lastShakeTouchpadMs) > 1100) {
-                                lastShakeTouchpadMs = now;
-                                post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        try {
-                                            vibrateMs(42L);
-                                            if (sensorBrightnessCb != null) {
-                                                sensorBrightnessCb.onToggleFullTouchpad(false, false);
+                            double gThr = SHAKE_TP_G[shakeTouchpadLevel];
+                            if (gThr < 2.55d) gThr = 2.55d;
+                            float thrMs2 = (float) (gThr * 9.81d);
+                            // 严格实体摇晃防误触：需在 600ms 内连续检测到 2 次间隔 >= 100ms 的大力甩动峰值
+                            if (magSq >= (thrMs2 * thrMs2) && (now - lastShakeTouchpadMs) > 1600L) {
+                                if (now - lastShakePeakMs > 600L) {
+                                    shakePeakCount = 1;
+                                    lastShakePeakMs = now;
+                                } else if (now - lastShakePeakMs >= 100L) {
+                                    shakePeakCount++;
+                                    lastShakePeakMs = now;
+                                    if (shakePeakCount >= 2) {
+                                        shakePeakCount = 0;
+                                        lastShakeTouchpadMs = now;
+                                        post(new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                try {
+                                                    vibrateMs(48L);
+                                                    if (sensorBrightnessCb != null) {
+                                                        sensorBrightnessCb.onToggleFullTouchpad(false, false);
+                                                    }
+                                                } catch (Throwable ignored) {}
                                             }
-                                        } catch (Throwable ignored) {}
+                                        });
                                     }
-                                });
+                                }
                             }
                         } else if (magSq >= (23.05f * 23.05f) && (now - lastShakeTriggerMs) > 1200) {
                             lastShakeTriggerMs = now;
