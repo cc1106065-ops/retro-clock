@@ -58,7 +58,7 @@ public final class FullTouchpadView extends View {
 
     // Independent settings (injected from RemoteControlView)
     private String singleTapAction = "MOUSE_LEFT";
-    private String doubleTapAction = "MOUSE_RIGHT";
+    private String doubleTapAction = "MOUSE_DBLCLICK";
     private String longPressAction = "MOUSE_RIGHT";
     private float pointerSpeed = 2.0f;
     private String speedHintText = "滑动移动电脑指针 · 速度 2.0x";
@@ -182,7 +182,7 @@ public final class FullTouchpadView extends View {
 
     public void applyConfig(String singleAct, String doubleAct, String longAct, float speed, boolean shakeOn) {
         this.singleTapAction = (singleAct != null && singleAct.length() > 0) ? singleAct : "MOUSE_LEFT";
-        this.doubleTapAction = (doubleAct != null && doubleAct.length() > 0) ? doubleAct : "MOUSE_RIGHT";
+        this.doubleTapAction = (doubleAct != null && doubleAct.length() > 0) ? doubleAct : "MOUSE_DBLCLICK";
         this.longPressAction = (longAct != null && longAct.length() > 0) ? longAct : "MOUSE_RIGHT";
         this.pointerSpeed = speed > 0.4f ? speed : 2.0f;
         int sp10 = Math.round(this.pointerSpeed * 10f);

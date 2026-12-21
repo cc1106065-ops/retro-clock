@@ -4,6 +4,8 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
@@ -13,16 +15,19 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Clean TV/Media Remote Control View for Lenovo A278t (Android 2.3.5 / API 10):
- * - Top strip: ONLY Battery % + Estimated Remaining Time + Settings button (vibration + step)
- * - 0.5s dynamic tap-counter flash banner
- * - Row 1: Rewind (5/10/15s) | Play/Pause | Forward (5/10/15s)
- * - Row 2: Prev | Fullscreen/Exit (Tap=F, LongPress=ESC) | Mute | Next
- * - Row 3: Volume -1 | Volume +1 (tap + hold repeat)
+ * Dual-Mode TV/Media Remote View for Lenovo A278t (Android 2.3.5 / API 10):
+ * - Mode 1 (Button Mode): Clean flat full-screen color-block buttons
+ * - Mode 2 (Gesture Pad Mode):
+ *   * Tap = Play/Pause
+ *   * Double-Tap = Fullscreen / Exit Fullscreen (F)
+ *   * Swipe Left / Right = Rewind / Forward (hold to repeat + vibrate each step)
+ *   * Swipe Up / Down = Volume +1 / -1 (hold to repeat + vibrate each step)
+ * - Settings: Vibration intensity, Seek step (5/10/15s), Hold-repeat speed (2/3/4/5 times/sec)
  */
 public final class MediaRemoteView extends LinearLayout {
 
@@ -30,18 +35,25 @@ public final class MediaRemoteView extends LinearLayout {
     private static final String[] VIBE_NAMES = { "关闭 (0ms)", "极轻 (8ms)", "轻柔 (16ms·默认)", "中等 (28ms)", "强震 (45ms)" };
     private static final int[] STEP_VALS = { 5, 10, 15 };
     private static final String[] STEP_NAMES = { "5秒", "10秒 (默认)", "15秒" };
+    private static final int[] HZ_VALS = { 2, 3, 4, 5 };
+    private static final String[] HZ_NAMES = { "每秒 2 次", "每秒 3 次 (默认)", "每秒 4 次", "每秒 5 次" };
 
     private final Context ctx;
     private final PcRemoteHub hub;
     private final SharedPreferences prefs;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final TextView batteryTimeText;
+    private final Button modeToggleBtn;
     private final TextView flashBanner;
+    private final LinearLayout buttonModeContainer;
+    private final MediaGesturePadView gesturePadView;
     private final Button rewindBtn;
     private final Button forwardBtn;
 
+    private boolean gestureMode = false;
     private int seekStepSec = 10;
     private int vibeMs = 16;
+    private int repeatHz = 3;
     private int batStartPct = -1;
     private long batStartMs = 0L;
 
@@ -74,37 +86,64 @@ public final class MediaRemoteView extends LinearLayout {
         this.ctx = context;
         this.hub = hub;
         this.prefs = context.getSharedPreferences("retro_media_prefs", Context.MODE_PRIVATE);
+        this.gestureMode = prefs.getBoolean("media_gesture_mode", false);
         int savedStep = prefs.getInt("media_seek_step_sec", 10);
         this.seekStepSec = (savedStep == 5 || savedStep == 15) ? savedStep : 10;
         this.vibeMs = prefs.getInt("media_vibe_ms", 16);
         if (this.vibeMs < 0) this.vibeMs = 0;
         if (this.vibeMs > 60) this.vibeMs = 45;
+        this.repeatHz = prefs.getInt("media_repeat_hz", 3);
+        if (this.repeatHz < 2 || this.repeatHz > 5) this.repeatHz = 3;
 
         setOrientation(VERTICAL);
         setBackgroundColor(0xFF090E1A);
         setPadding(8, 8, 8, 8);
 
-        // Top bar: ONLY Battery % + Estimated Remaining Time + Settings button (leave room for LED & menu dot)
+        // Top bar: Battery + ETA + Mode toggle (手势板/按键) + Settings
         LinearLayout topBar = new LinearLayout(context);
         topBar.setOrientation(HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(32, 2, 42, 2);
+        topBar.setPadding(30, 2, 42, 2);
 
         batteryTimeText = new TextView(context);
         batteryTimeText.setText("电量读取中");
         batteryTimeText.setTextColor(0xFFCBD5E1);
-        batteryTimeText.setTextSize(12.5f);
+        batteryTimeText.setTextSize(12f);
         batteryTimeText.setTypeface(Typeface.DEFAULT_BOLD);
         batteryTimeText.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
         topBar.addView(batteryTimeText, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
+        modeToggleBtn = new Button(context);
+        modeToggleBtn.setText(gestureMode ? "按键" : "手势板");
+        modeToggleBtn.setTextColor(0xFFF8FAFC);
+        modeToggleBtn.setTextSize(11f);
+        modeToggleBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        modeToggleBtn.setBackgroundColor(gestureMode ? 0xFF0284C7 : 0xFF1E293B);
+        modeToggleBtn.setPadding(7, 3, 7, 3);
+        modeToggleBtn.setMinHeight(0);
+        modeToggleBtn.setMinimumHeight(0);
+        modeToggleBtn.setMinWidth(0);
+        modeToggleBtn.setMinimumWidth(0);
+        modeToggleBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                gestureMode = !gestureMode;
+                prefs.edit().putBoolean("media_gesture_mode", gestureMode).commit();
+                vibrateNow(vibeMs);
+                applyModeVisibility();
+            }
+        });
+        LayoutParams mtLp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        mtLp.rightMargin = 4;
+        topBar.addView(modeToggleBtn, mtLp);
+
         Button setBtn = new Button(context);
         setBtn.setText("设置");
         setBtn.setTextColor(0xFF38BDF8);
-        setBtn.setTextSize(11.5f);
+        setBtn.setTextSize(11f);
         setBtn.setTypeface(Typeface.DEFAULT_BOLD);
         setBtn.setBackgroundColor(0xFF1E293B);
-        setBtn.setPadding(8, 3, 8, 3);
+        setBtn.setPadding(7, 3, 7, 3);
         setBtn.setMinHeight(0);
         setBtn.setMinimumHeight(0);
         setBtn.setMinWidth(0);
@@ -130,7 +169,14 @@ public final class MediaRemoteView extends LinearLayout {
         flp.setMargins(24, 2, 24, 6);
         addView(flashBanner, flp);
 
-        // Row 1: Rewind (5/10/15s) | Play/Pause | Forward (5/10/15s)
+        // Main content frame holding Button Mode & Gesture Pad Mode
+        FrameLayout modeHost = new FrameLayout(context);
+        addView(modeHost, new LayoutParams(LayoutParams.FILL_PARENT, 0, 1f));
+
+        // === Mode 1: Button Mode ===
+        buttonModeContainer = new LinearLayout(context);
+        buttonModeContainer.setOrientation(VERTICAL);
+
         LinearLayout row1 = new LinearLayout(context);
         row1.setOrientation(HORIZONTAL);
         LayoutParams r1Lp = new LayoutParams(LayoutParams.FILL_PARENT, 0, 1.3f);
@@ -151,16 +197,14 @@ public final class MediaRemoteView extends LinearLayout {
             }
         });
         row1.addView(forwardBtn, cellLp(1f));
-        addView(row1, r1Lp);
+        buttonModeContainer.addView(row1, r1Lp);
 
-        // Row 2: Prev | Fullscreen/Exit (tap F, long-press ESC) | Mute | Next
         LinearLayout row2 = new LinearLayout(context);
         row2.setOrientation(HORIZONTAL);
         LayoutParams r2Lp = new LayoutParams(LayoutParams.FILL_PARENT, 0, 0.78f);
         r2Lp.setMargins(0, 0, 0, 8);
 
         row2.addView(makeActionBtn("上一集", 0xFF1E293B, "MEDIA_PREV", "上一集"), cellLp(1f));
-
         Button fullBtn = makeActionBtn("全屏/退出", 0xFF1E293B, "KEY_F", "全屏/退出");
         fullBtn.setOnLongClickListener(new OnLongClickListener() {
             @Override
@@ -170,12 +214,10 @@ public final class MediaRemoteView extends LinearLayout {
             }
         });
         row2.addView(fullBtn, cellLp(1.18f));
-
         row2.addView(makeActionBtn("静音", 0xFF334155, "VOL_MUTE", "静音"), cellLp(0.92f));
         row2.addView(makeActionBtn("下一集", 0xFF1E293B, "MEDIA_NEXT", "下一集"), cellLp(1f));
-        addView(row2, r2Lp);
+        buttonModeContainer.addView(row2, r2Lp);
 
-        // Row 3: Volume -1 | Volume +1 (tap + hold repeat)
         LinearLayout row3 = new LinearLayout(context);
         row3.setOrientation(HORIZONTAL);
         LayoutParams r3Lp = new LayoutParams(LayoutParams.FILL_PARENT, 0, 1.3f);
@@ -183,7 +225,25 @@ public final class MediaRemoteView extends LinearLayout {
 
         row3.addView(makeRepeatBtn("音量 -1", 0xFF92400E, "VOL_DOWN_1", "音量 -1"), cellLp(1f));
         row3.addView(makeRepeatBtn("音量 +1", 0xFF065F46, "VOL_UP_1", "音量 +1"), cellLp(1f));
-        addView(row3, r3Lp);
+        buttonModeContainer.addView(row3, r3Lp);
+
+        modeHost.addView(buttonModeContainer, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.FILL_PARENT, FrameLayout.LayoutParams.FILL_PARENT));
+
+        // === Mode 2: Gesture Pad Mode ===
+        gesturePadView = new MediaGesturePadView(context);
+        modeHost.addView(gesturePadView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.FILL_PARENT, FrameLayout.LayoutParams.FILL_PARENT));
+
+        applyModeVisibility();
+    }
+
+    private void applyModeVisibility() {
+        modeToggleBtn.setText(gestureMode ? "按键" : "手势板");
+        modeToggleBtn.setBackgroundColor(gestureMode ? 0xFF0284C7 : 0xFF1E293B);
+        buttonModeContainer.setVisibility(gestureMode ? View.GONE : View.VISIBLE);
+        gesturePadView.setVisibility(gestureMode ? View.VISIBLE : View.GONE);
+        gesturePadView.invalidate();
     }
 
     private String vibeLabel(int ms) {
@@ -195,8 +255,9 @@ public final class MediaRemoteView extends LinearLayout {
 
     private void openMediaSettingsDialog() {
         String[] items = new String[] {
-            "按键震动强度 (当前: " + vibeLabel(vibeMs) + ")",
-            "快进/倒退步长 (当前: " + seekStepSec + "秒)"
+            "震动强度 (当前: " + vibeLabel(vibeMs) + ")",
+            "快进/倒退步长 (当前: " + seekStepSec + "秒)",
+            "手势滑停连发速度 (当前: 每秒" + repeatHz + "次)"
         };
         AlertDialog.Builder b = new AlertDialog.Builder(ctx);
         b.setTitle("影音遥控设置");
@@ -205,7 +266,7 @@ public final class MediaRemoteView extends LinearLayout {
             public void onClick(DialogInterface dialog, int which) {
                 if (which == 0) {
                     AlertDialog.Builder vb = new AlertDialog.Builder(ctx);
-                    vb.setTitle("按键震动强度");
+                    vb.setTitle("震动强度");
                     vb.setItems(VIBE_NAMES, new DialogInterface.OnClickListener() {
                         @Override
                         public void onClick(DialogInterface d2, int idx) {
@@ -226,11 +287,26 @@ public final class MediaRemoteView extends LinearLayout {
                             prefs.edit().putInt("media_seek_step_sec", seekStepSec).commit();
                             rewindBtn.setText("<<\n倒退" + seekStepSec + "秒");
                             forwardBtn.setText(">>\n快进" + seekStepSec + "秒");
+                            gesturePadView.invalidate();
                             vibrateNow(vibeMs);
                             showFlash("STEP_" + seekStepSec, "步长: " + seekStepSec + "秒");
                         }
                     });
                     sb.show();
+                } else if (which == 2) {
+                    AlertDialog.Builder hb = new AlertDialog.Builder(ctx);
+                    hb.setTitle("手势滑停连发速度");
+                    hb.setItems(HZ_NAMES, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d2, int idx) {
+                            repeatHz = HZ_VALS[idx];
+                            prefs.edit().putInt("media_repeat_hz", repeatHz).commit();
+                            gesturePadView.invalidate();
+                            vibrateNow(vibeMs);
+                            showFlash("HZ_" + repeatHz, "连发: 每秒" + repeatHz + "次");
+                        }
+                    });
+                    hb.show();
                 }
             }
         });
@@ -371,5 +447,144 @@ public final class MediaRemoteView extends LinearLayout {
             hub.sendSpecialKey(code);
         }
         showFlash(code, tip);
+    }
+
+    /**
+     * Full-screen Media Gesture Touchpad for Lenovo A278t:
+     * - Tap: Play/Pause
+     * - Double-Tap: Fullscreen / Exit Fullscreen (F)
+     * - Swipe Left/Right (+ hold): Rewind / Forward continuously with vibration per step
+     * - Swipe Up/Down (+ hold): Volume +1 / -1 continuously with vibration per step
+     */
+    private final class MediaGesturePadView extends View {
+        private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        private float downX = 0f;
+        private float downY = 0f;
+        private int lockedDir = 0; // 0=none, 1=LEFT, 2=RIGHT, 3=UP, 4=DOWN
+        private boolean moved = false;
+        private long lastTapUpMs = 0L;
+        private String holdCode = null;
+        private String holdTip = null;
+
+        private final Runnable pendingSingleTap = new Runnable() {
+            @Override
+            public void run() {
+                fireKey("MEDIA_PLAY_PAUSE", "播放/暂停");
+            }
+        };
+
+        private final Runnable holdRepeatTask = new Runnable() {
+            @Override
+            public void run() {
+                if (holdCode != null) {
+                    fireKey(holdCode, holdTip);
+                    long interval = Math.max(180L, 1000L / Math.max(2, repeatHz));
+                    handler.postDelayed(this, interval);
+                }
+            }
+        };
+
+        MediaGesturePadView(Context context) {
+            super(context);
+            setBackgroundColor(0xFF111827);
+            linePaint.setColor(0xFF1E293B);
+            linePaint.setStrokeWidth(1.5f);
+            textPaint.setColor(0xFF94A3B8);
+            textPaint.setTextSize(14f);
+            textPaint.setTypeface(Typeface.DEFAULT_BOLD);
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            subPaint.setColor(0xFF64748B);
+            subPaint.setTextSize(12f);
+            subPaint.setTextAlign(Paint.Align.CENTER);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            c.drawLine(18f, h * 0.5f, w - 18f, h * 0.5f, linePaint);
+            c.drawLine(w * 0.5f, 18f, w * 0.5f, h - 18f, linePaint);
+
+            c.drawText("↑ 音量 +1 (滑停连加)", w * 0.5f, 28f, subPaint);
+            c.drawText("↓ 音量 -1 (滑停连减)", w * 0.5f, h - 14f, subPaint);
+            c.drawText("← 倒退" + seekStepSec + "s", 46f, h * 0.5f - 8f, subPaint);
+            c.drawText("快进" + seekStepSec + "s →", w - 46f, h * 0.5f - 8f, subPaint);
+
+            c.drawText("单击 播放/暂停", w * 0.5f, h * 0.5f - 12f, textPaint);
+            c.drawText("双击 全屏/退出", w * 0.5f, h * 0.5f + 12f, textPaint);
+            c.drawText("滑停连发: " + repeatHz + "次/秒", w * 0.5f, h * 0.5f + 34f, subPaint);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            int act = ev.getAction() & MotionEvent.ACTION_MASK;
+            float x = ev.getX();
+            float y = ev.getY();
+            if (act == MotionEvent.ACTION_DOWN) {
+                downX = x;
+                downY = y;
+                lockedDir = 0;
+                moved = false;
+                holdCode = null;
+                handler.removeCallbacks(holdRepeatTask);
+                return true;
+            } else if (act == MotionEvent.ACTION_MOVE) {
+                if (lockedDir == 0) {
+                    float dx = x - downX;
+                    float dy = y - downY;
+                    if (Math.abs(dx) > 28f || Math.abs(dy) > 28f) {
+                        moved = true;
+                        handler.removeCallbacks(pendingSingleTap);
+                        lastTapUpMs = 0L;
+                        if (Math.abs(dx) >= Math.abs(dy)) {
+                            lockedDir = (dx < 0f) ? 1 : 2;
+                        } else {
+                            lockedDir = (dy < 0f) ? 3 : 4;
+                        }
+                        if (lockedDir == 1) {
+                            holdCode = "VIDEO_REWIND_" + seekStepSec;
+                            holdTip = "倒退" + seekStepSec + "秒";
+                        } else if (lockedDir == 2) {
+                            holdCode = "VIDEO_FORWARD_" + seekStepSec;
+                            holdTip = "快进" + seekStepSec + "秒";
+                        } else if (lockedDir == 3) {
+                            holdCode = "VOL_UP_1";
+                            holdTip = "音量 +1";
+                        } else {
+                            holdCode = "VOL_DOWN_1";
+                            holdTip = "音量 -1";
+                        }
+                        fireKey(holdCode, holdTip);
+                        handler.removeCallbacks(holdRepeatTask);
+                        handler.postDelayed(holdRepeatTask, 350L);
+                    }
+                }
+                return true;
+            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                holdCode = null;
+                handler.removeCallbacks(holdRepeatTask);
+                if (act == MotionEvent.ACTION_UP && !moved && lockedDir == 0) {
+                    long now = SystemClock.uptimeMillis();
+                    if (now - lastTapUpMs <= 260L) {
+                        handler.removeCallbacks(pendingSingleTap);
+                        lastTapUpMs = 0L;
+                        fireKey("KEY_F", "全屏/退出");
+                    } else {
+                        lastTapUpMs = now;
+                        handler.removeCallbacks(pendingSingleTap);
+                        handler.postDelayed(pendingSingleTap, 240L);
+                    }
+                }
+                lockedDir = 0;
+                moved = false;
+                return true;
+            }
+            return true;
+        }
     }
 }

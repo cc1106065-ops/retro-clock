@@ -388,11 +388,14 @@ public final class MainActivity extends Activity implements PcRemoteHub.StatusLi
                 if (forceState) {
                     setFullTouchpadActive(toggleOrOpen);
                 } else {
-                    // 实体摇晃切换：影音/远控 -> 全屏触摸板；全屏触摸板 -> 回到远控
+                    // 实体摇晃三界面循环：远控 -> 影音 -> 全屏触摸板 -> 远控
                     if (fullTouchpadActive) {
                         setFullTouchpadActive(false);
                         switchTab(TAB_TOUCHPAD);
-                        Toast.makeText(MainActivity.this, "已甩动回到：远控", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(MainActivity.this, "已甩动切至：远控", Toast.LENGTH_SHORT).show();
+                    } else if (activeTab == TAB_TOUCHPAD) {
+                        switchTab(TAB_MEDIA);
+                        Toast.makeText(MainActivity.this, "已甩动切至：影音", Toast.LENGTH_SHORT).show();
                     } else {
                         setFullTouchpadActive(true);
                     }

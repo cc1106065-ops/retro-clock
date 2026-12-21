@@ -121,7 +121,7 @@ public final class RemoteControlView extends LinearLayout {
     private int shakeTouchpadLevel = 1;
     private int tpSpeedLevel = 1;
     private String tpSingleCode = "MOUSE_LEFT";
-    private String tpDoubleCode = "MOUSE_RIGHT";
+    private String tpDoubleCode = "MOUSE_DBLCLICK";
     private String tpLongCode = "MOUSE_RIGHT";
     private long lastShakeTouchpadMs = 0L;
     private long lastShakePeakMs = 0L;
@@ -242,7 +242,7 @@ public final class RemoteControlView extends LinearLayout {
         tpSpeedLevel = prefs.getInt("tp_speed_level", 1);
         if (tpSpeedLevel < 0 || tpSpeedLevel >= TP_SPEED_VALS.length) tpSpeedLevel = 1;
         tpSingleCode = prefs.getString("tp_single_code", "MOUSE_LEFT");
-        tpDoubleCode = prefs.getString("tp_double_code_v2", "MOUSE_RIGHT");
+        tpDoubleCode = prefs.getString("tp_double_code_v3", "MOUSE_DBLCLICK");
         tpLongCode = prefs.getString("tp_long_code", "MOUSE_RIGHT");
         sensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
         if (sensorManager != null) {
